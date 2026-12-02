@@ -1,0 +1,140 @@
+:root {
+  --bg-void: #080b11;
+  --bg-panel: #101620;
+  --bg-card: #161e2b;
+  --bg-elevated: #1e293b;
+  --border-soft: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.2);
+
+  /* Rueda Oficial de 7 Colores + Incoloro */
+  --clr-red: #ef4444;
+  --clr-blue: #3b82f6;
+  --clr-yellow: #facc15;
+  --clr-green: #22c55e;
+  --clr-white: #f8fafc;
+  --clr-black: #64748b;
+  --clr-purple: #a855f7;
+  --clr-neutral: #94a3b8;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-void);
+  color: #f1f5f9;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  user-select: none;
+  overscroll-behavior: none;
+}
+
+/* Shell Horizontal Principal: Barra lateral izquierda (62px) + Lienzo activo */
+.tcg-app-shell {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  width: 100vw;
+  height: 100dvh;
+}
+
+.tcg-app-shell.in-match {
+  grid-template-columns: minmax(0, 1fr);
+}
+.tcg-app-shell.in-match .tcg-nav-rail {
+  display: none;
+}
+
+.tcg-nav-rail {
+  background: #0b1018;
+  border-right: 1px solid var(--border-soft);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 6px;
+  z-index: 30;
+}
+
+.tcg-nav-btn {
+  width: 46px;
+  height: 44px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #7c8da1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 9px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.tcg-nav-btn i {
+  font-size: 15px;
+}
+
+.tcg-nav-btn:hover {
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.tcg-nav-btn.is-active {
+  background: rgba(250, 204, 21, 0.14);
+  color: #facc15;
+  border-color: rgba(250, 204, 21, 0.45);
+}
+
+.tcg-viewport {
+  position: relative;
+  width: 100%;
+  height: 100dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 18px;
+}
+
+/* Scrollbars limpios para móvil */
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 99px; }
+
+/* Insignias de los 7 Colores */
+.tcg-mana-pip {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 900;
+  border: 1.5px solid rgba(255,255,255,0.28);
+}
+.pip-red     { background: #ef4444; color: #fff; }
+.pip-blue    { background: #3b82f6; color: #fff; }
+.pip-yellow  { background: #facc15; color: #090d14; }
+.pip-green   { background: #22c55e; color: #090d14; }
+.pip-white   { background: #f8fafc; color: #090d14; }
+.pip-black   { background: #0f172a; color: #e2e8f0; border-color: #94a3b8; }
+.pip-purple  { background: #a855f7; color: #fff; }
+.pip-neutral { background: #475569; color: #f1f5f9; }
+
+/* Aviso descartable si el teléfono está en vertical */
+#tcg-portrait-hint {
+  display: none;
+}
+@media (orientation: portrait) and (max-width: 680px) {
+  #tcg-portrait-hint:not(.is-dismissed) {
+    display: flex;
+  }
+}

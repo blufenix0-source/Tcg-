@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#090d14" />
+  <title>Vault TCG — Arena & Forja</title>
+
+  <link rel="manifest" href="./manifest.json" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <link rel="stylesheet" href="./css/tcg.css" />
+</head>
+<body>
+
+  <!-- Aviso descartable cuando el teléfono está en vertical -->
+  <div id="tcg-portrait-hint" class="fixed inset-0 z-[100] bg-[#080b11]/95 flex-col items-center justify-center p-6 text-center gap-4">
+    <div class="w-14 h-14 rounded-2xl bg-[#facc15]/15 border border-[#facc15]/40 text-[#facc15] flex items-center justify-center text-2xl">
+      <i class="fa-solid fa-mobile-screen-button rotate-90"></i>
+    </div>
+    <div class="space-y-1 max-w-xs">
+      <h2 class="text-base font-black text-white">Modo Horizontal Recomendado</h2>
+      <p class="text-xs text-slate-400">El tablero de 6 carriles (1 Aéreo · 4 Tierra · 1 Acuático) está diseñado en formato 16:9.</p>
+    </div>
+    <div class="flex gap-2">
+      <button type="button" onclick="TCGApp.enterLandscapeFullscreen()"
+              class="h-10 px-4 rounded-xl bg-[#facc15] text-black text-xs font-black">
+        Girar a Pantalla Completa
+      </button>
+      <button type="button" onclick="document.getElementById('tcg-portrait-hint').classList.add('is-dismissed')"
+              class="h-10 px-3.5 rounded-xl bg-white/10 text-slate-300 text-xs font-bold">
+        Continuar así
+      </button>
+    </div>
+  </div>
+
+  <!-- Contenedor Raíz Horizontal -->
+  <div id="tcg-shell" class="tcg-app-shell">
+
+    <!-- Riel Lateral Izquierdo (62px — alcance del pulgar izquierdo) -->
+    <nav class="tcg-nav-rail">
+      <div class="flex flex-col items-center gap-1.5">
+        <button type="button" data-nav="sync" onclick="TCGApp.switchView('sync')" class="tcg-nav-btn is-active" title="Inicio y Puente Bóveda">
+          <i class="fa-solid fa-vault"></i><span>Bóveda</span>
+        </button>
+        <button type="button" data-nav="forge" onclick="TCGApp.switchView('forge')" class="tcg-nav-btn" title="La Forja LEGO">
+          <i class="fa-solid fa-hammer"></i><span>Forja</span>
+        </button>
+        <button type="button" data-nav="decks" onclick="TCGApp.switchView('decks')" class="tcg-nav-btn" title="Constructor de Mazos">
+          <i class="fa-solid fa-layer-group"></i><span>Mazos</span>
+        </button>
+        <button type="button" data-nav="duel" onclick="TCGApp.switchView('duel')" class="tcg-nav-btn" title="Modo Duelo">
+          <i class="fa-solid fa-khanda"></i><span>Duelo</span>
+        </button>
+        <button type="button" data-nav="tower" onclick="TCGApp.switchView('tower')" class="tcg-nav-btn" title="Modo Torre">
+          <i class="fa-solid fa-chess-rook"></i><span>Torre</span>
+        </button>
+      </div>
+
+      <div class="flex flex-col items-center gap-1.5">
+        <button type="button" onclick="TCGApp.enterLandscapeFullscreen()" class="tcg-nav-btn" title="Pantalla Completa Horizontal">
+          <i class="fa-solid fa-expand"></i><span>16:9</span>
+        </button>
+        <a href="../index.html" class="tcg-nav-btn" title="Volver a MediaVault">
+          <i class="fa-solid fa-arrow-left"></i><span>Salir</span>
+        </a>
+      </div>
+    </nav>
+
+    <!-- Lienzo Principal -->
+    <main class="tcg-viewport">
+      <!-- VISTA 1: PUENTE Y ESTADO CON MEDIAVAULT -->
+      <section id="view-sync" class="space-y-3.5 max-w-5xl mx-auto"></section>
+
+      <!-- VISTAS DE LOS SIGUIENTES PASOS MODULARES -->
+      <section id="view-forge" class="hidden"></section>
+      <section id="view-decks" class="hidden"></section>
+      <section id="view-duel"  class="hidden"></section>
+      <section id="view-tower" class="hidden"></section>
+    </main>
+  </div>
+
+   <!-- Módulos JS -->
+  <script src="./js/bridge-db.js"></script>
+  <script src="./js/schema-lego.js"></script>
+  <script src="./js/forge.js"></script>
+  <script src="./js/deckbuilder.js"></script>
+  <script src="./js/engine-core.js"></script>
+  <script src="./js/engine-lego.js"></script>
+  <script src="./js/arena-ui.js"></script>
+  <script>
+    window.TCGApp = {
+      currentView: 'sync',
+
+      async boot() {
+        await window.TCGBridge.init();
+        this.renderSyncDashboard();
+      },
+
+      switchView(viewId) {
+        this.currentView = viewId;
+        document.querySelectorAll('.tcg-nav-btn[data-nav]').forEach(btn => {
+          btn.classList.toggle('is-active', btn.dataset.nav === viewId);
+        });
+        ['sync', 'forge', 'decks', 'duel', 'tower'].forEach(id => {
+          const sec = document.getElementById(`view-${id}`);
+          if (!sec) return;
+          sec.classList.toggle('hidden', id !== viewId);
+          if (id === viewId && id !== 'sync' && !sec.innerHTML.trim()) {
+            sec.innerHTML = `
+              <div class="h-[80dvh] flex flex-col items-center justify-center text-center gap-2">
+                <span class="px-3 py-1 rounded-full bg-yellow-400/15 text-yellow-300 text-xs font-black">Módulo pendiente en la ruta</span>
+                <p class="text-xs text-slate-400">Esta vista se activará en su paso correspondiente sin tocar el cascarón.</p>
+              </div>`;
+          }
+        });
+        if (viewId === 'sync') this.renderSyncDashboard();
+      },
+
+      async enterLandscapeFullscreen() {
+        try {
+          if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+            await document.documentElement.requestFullscreen();
+          }
+          if (screen.orientation && screen.orientation.lock) {
+            await screen.orientation.lock('landscape');
+          }
+          document.getElementById('tcg-portrait-hint')?.classList.add('is-dismissed');
+        } catch (e) {
+          document.getElementById('tcg-portrait-hint')?.classList.add('is-dismissed');
+        }
+      },
+
+      async handleVaultFile(input) {
+        const file = input?.files?.[0];
+        if (!file) return;
+        try {
+          await window.TCGBridge.importVaultJsonFile(file);
+          this.renderSyncDashboard();
+        } catch (err) {
+          alert(err.message);
+        }
+        input.value = '';
+      },
+
+      async handleTcgImport(input) {
+        const file = input?.files?.[0];
+        if (!file) return;
+        try {
+          await window.TCGBridge.importTcgJsonFile(file);
+          this.renderSyncDashboard();
+        } catch (err) {
+          alert(err.message);
+        }
+        input.value = '';
+      },
+
+      renderSyncDashboard() {
+        const host = document.getElementById('view-sync');
+        const info = window.TCGBridge.getSyncInfo();
+        const cat  = window.TCGBridge.getCatalog();
+
+        const badge = info.source === 'live-idb'
+          ? `<span class="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-black"><i class="fa-solid fa-bolt mr-1"></i>Conectado en vivo a IndexedDB (${info.dbName})</span>`
+          : info.source === 'json-cache'
+          ? `<span class="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[11px] font-black"><i class="fa-solid fa-file-code mr-1"></i>Usando Snapshot JSON (${info.dbName})</span>`
+          : `<span class="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[11px] font-black"><i class="fa-solid fa-triangle-exclamation mr-1"></i>Sin datos detectados en este navegador</span>`;
+
+        host.innerHTML = `
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10">
+            <div>
+              <h1 class="text-lg font-black text-white flex items-center gap-2">
+                <span>Vault TCG</span>
+                <span class="text-[10px] px-2 py-0.5 rounded bg-white/10 text-slate-300 font-bold">Paso 1 · Puente Activo</span>
+              </h1>
+              <p class="text-[11px] text-slate-400">Lectura solo-lectura de MediaVault + Base de datos independiente MV_TCG_DB</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              ${badge}
+              <button type="button" onclick="TCGBridge.rescanVault().then(() => TCGApp.renderSyncDashboard())"
+                      class="h-8 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold">
+                <i class="fa-solid fa-rotate mr-1"></i>Re-escanear
+              </button>
+            </div>
+          </div>
+
+          <!-- Contadores detectados de MediaVault -->
+          <div class="grid grid-cols-3 sm:grid-cols-6 gap-2">
+            ${[
+              { label: 'Personajes',  val: info.counts.characters, icon: 'fa-user-astronaut', col: '#facc15' },
+              { label: 'Mechas/Unid.',val: info.counts.units,      icon: 'fa-robot',          col: '#38bdf8' },
+              { label: 'Equipamiento',val: info.counts.equipments, icon: 'fa-shield-halved',  col: '#94a3b8' },
+              { label: 'Sistemas',    val: info.counts.systems,    icon: 'fa-wand-sparkles',  col: '#c084fc' },
+              { label: 'Franquicias', val: info.counts.franchises, icon: 'fa-sitemap',        col: '#22c55e' },
+              { label: 'Códices',     val: info.counts.codex,      icon: 'fa-book-journal-whills', col: '#fb923c' }
+            ].map(k => `
+              <div class="p-2.5 rounded-xl bg-[#111824] border border-white/10">
+                <div class="flex items-center justify-between text-xs">
+                  <i class="fa-solid ${k.icon}" style="color:${k.col}"></i>
+                  <span class="text-base font-black text-white">${k.val}</span>
+                </div>
+                <div class="text-[10.5px] font-bold text-slate-400 mt-1 truncate">${k.label}</div>
+              </div>
+            `).join('')}
+          </div>
+
+          <!-- Rueda Oficial de 7 Colores + Herramientas de Respaldo -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div class="p-3.5 rounded-2xl bg-[#111824] border border-white/10 space-y-2">
+              <div class="text-xs font-black text-white">Identidades de Color Oficiales (Modo Color: máx. 2 + Incoloro)</div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-bold bg-black/30 px-2 py-1 rounded-lg"><span class="tcg-mana-pip pip-red">R</span>Rojo</span>
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-bold bg-black/30 px-2 py-1 rounded-lg"><span class="tcg-mana-pip pip-blue">U</span>Azul</span>
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-bold bg-black/30 px-2 py-1 rounded-lg"><span class="tcg-mana-pip pip-yellow">Y</span>Amarillo</span>
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-bold bg-black/30 px-2 py-1 rounded-lg"><span class="tcg-mana-pip pip-green">G</span>Verde</span>
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-bold bg-black/30 px-2 py-1 rounded-lg"><span class="tcg-mana-pip pip-white">W</span>Blanco</span>
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-bold bg-black/30 px-2 py-1 rounded-lg"><span class="tcg-mana-pip pip-black">B</span>Negro</span>
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-bold bg-black/30 px-2 py-1 rounded-lg"><span class="tcg-mana-pip pip-purple">P</span>Morado</span>
+                <span class="inline-flex items-center gap-1.5 text-[11px] font-bold bg-black/30 px-2 py-1 rounded-lg"><span class="tcg-mana-pip pip-neutral">C</span>Incoloro</span>
+              </div>
+            </div>
+
+            <div class="p-3.5 rounded-2xl bg-[#111824] border border-white/10 space-y-2">
+              <div class="text-xs font-black text-white">Respaldos Independientes (.JSON)</div>
+              <div class="flex flex-wrap gap-2">
+                <label class="h-8 px-3 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-[11px] font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
+                  <i class="fa-solid fa-cloud-arrow-up"></i><span>Cargar JSON de MediaVault</span>
+                  <input type="file" accept=".json,application/json" class="hidden" onchange="TCGApp.handleVaultFile(this)" />
+                </label>
+                <button type="button" onclick="TCGBridge.exportTcgJsonFile()"
+                        class="h-8 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[11px] font-extrabold">
+                  <i class="fa-solid fa-download mr-1"></i>Exportar TCG (${info.counts.forgedCards} cartas)
+                </button>
+                <label class="h-8 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                  <i class="fa-solid fa-upload"></i><span>Importar TCG</span>
+                  <input type="file" accept=".json,application/json" class="hidden" onchange="TCGApp.handleTcgImport(this)" />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Muestra rápida de fichas leídas de tu Bóveda -->
+          <div class="p-3.5 rounded-2xl bg-[#111824] border border-white/10 space-y-2">
+            <div class="text-xs font-black text-white">Vista previa en vivo desde tu Bóveda</div>
+            ${cat.characters.length === 0 && cat.units.length === 0 ? `
+              <p class="text-xs text-slate-400">Si en este navegador aún no tenías abierto MediaVault, abre tu MediaVault una vez o usa el botón "Cargar JSON de MediaVault".</p>
+            ` : `
+              <div class="flex items-center gap-2 overflow-x-auto pb-1">
+                ${[...cat.characters, ...cat.units].slice(0, 14).map(m => `
+                  <div class="w-20 flex-shrink-0 p-1.5 rounded-xl bg-[#0b1018] border border-white/10 text-center">
+                    <div class="w-full h-20 rounded-lg overflow-hidden bg-slate-800 flex items-center justify-center mb-1">
+                      ${m.avatar ? `<img src="${m.avatar}" class="w-full h-full object-cover" />` : `<i class="fa-solid fa-user text-slate-500"></i>`}
+                    </div>
+                    <div class="text-[10px] font-extrabold text-white truncate">${m.name}</div>
+                    <div class="text-[9px] text-slate-400 truncate">${m.versions.length} ver.</div>
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </div>
+        `;
+      }
+    };
+
+    document.addEventListener('DOMContentLoaded', () => window.TCGApp.boot());
+  </script>
+</body>
+</html>

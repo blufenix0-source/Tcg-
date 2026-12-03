@@ -1,14 +1,14 @@
 /* ==========================================================================
- * MÓDULO 2 (V3) — LA FORJA (NIVELES 1..∞ + DESPLEGABLE ESCALABLE DE KEYWORDS)
+ * MÓDULO 2 (V4) — LA FORJA BLINDADA (NIVELES 1..∞ + DESPLEGABLE KEYWORDS)
  * Archivo: js/forge.js
  * ========================================================================== */
 (function () {
   'use strict';
 
   const st = {
-    subView: 'gallery', // 'gallery' | 'editor'
+    subView: 'gallery',
     draft: null,
-    scope: 'lv',        // 'lv' | 'cmd'
+    scope: 'lv',
     activeLv: 0,
     q: '',
     filterType: 'all',
@@ -28,33 +28,45 @@
     await window.TCGBridge.saveState();
   }
 
+  function safeNormalizeAll(rawCards) {
+    const S = window.TCGSchema;
+    return (rawCards || []).filter(Boolean).map(c => {
+      try {
+        return S.normalizeCard(c);
+      } catch (_) {
+        return c;
+      }
+    });
+  }
+
   function collectCatalogHints(allCards) {
     const franSet = new Set();
     const tagSet = new Set();
     (allCards || []).forEach(c => {
-      if (c.franchiseName) franSet.add(c.franchiseName.trim());
-      (c.codexTags || []).forEach(t => { if (t) tagSet.add(t.trim()); });
+      if (c && c.franchiseName) franSet.add(String(c.franchiseName).trim());
+      (c?.codexTags || []).forEach(t => { if (t) tagSet.add(String(t).trim()); });
     });
-    const state = window.TCGBridge.getState() || {};
-    const vaultList = window.TCGBridge.getVaultItems?.() || state.vaultItems || state.vault || [];
+    const state = window.TCGBridge?.getState?.() || {};
+    const vaultList = window.TCGBridge?.getVaultItems?.() || state.vaultItems || state.vault || [];
     if (Array.isArray(vaultList)) {
       vaultList.forEach(v => {
+        if (!v || typeof v !== 'object') return;
         const f = v.franchise || v.saga || v.series || v.title;
         if (f) franSet.add(String(f).trim());
       });
     }
     return {
-      franchises: Array.from(franSet).filter(Boolean).sort((a, b) => a.localeCompare(b, 'es')),
-      tags: Array.from(tagSet).filter(Boolean).sort((a, b) => a.localeCompare(b, 'es'))
+      franchises: Array.from(franSet).filter(Boolean).sort((a, b) => String(a).localeCompare(String(b))),
+      tags: Array.from(tagSet).filter(Boolean).sort((a, b) => String(a).localeCompare(String(b)))
     };
   }
 
   function refreshPreviewOnly() {
     const S = window.TCGSchema;
-    if (!st.draft) return;
+    if (!st.draft || !S) return;
     S.syncRootFromLevel0(st.draft);
     const box = document.getElementById('tcg-forge-preview-box');
-    if (box) {
+    if (box && window.TCGCardView) {
       box.innerHTML = window.TCGCardView.render(st.draft, {
         levelIndex: st.activeLv,
         showCommander: st.scope === 'cmd'
@@ -63,24 +75,37 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 1. RENDER PRINCIPAL DE #view-forge
+   * 1. RENDER PRINCIPAL DE #view-forge (CON DIAGNÓSTICO EN PANTALLA)
    * ------------------------------------------------------------------------ */
   function renderForge() {
     const host = document.getElementById('view-forge');
     if (!host) return;
-    const rawCards = window.TCGBridge.getState().cards || [];
-    const allCards = rawCards.map(c => window.TCGSchema.normalizeCard(c));
+    try {
+      if (!window.TCGSchema) throw new Error('No se cargó js/schema-lego.js');
+      if (!window.TCGBridge) throw new Error('No se cargó js/bridge-db.js');
 
-    host.innerHTML = `
-      <div class="max-w-6xl mx-auto space-y-3 pb-8">
-        ${st.subView === 'editor' ? renderEditorView(allCards) : renderGalleryView(allCards)}
-      </div>
-    `;
+      const state = window.TCGBridge.getState() || {};
+      const allCards = safeNormalizeAll(state.cards || []);
+
+      host.innerHTML = `
+        <div class="max-w-6xl mx-auto space-y-3 pb-8">
+          ${st.subView === 'editor' ? renderEditorView(allCards) : renderGalleryView(allCards)}
+        </div>
+      `;
+    } catch (err) {
+      console.error('[TCGForge Error]', err);
+      host.innerHTML = `
+        <div class="max-w-xl mx-auto p-4 rounded-2xl bg-rose-950/60 border-2 border-rose-400 text-rose-100 space-y-2">
+          <div class="text-sm font-black">⚠ Error al renderizar La Forja</div>
+          <div class="text-xs font-mono bg-black/50 p-2 rounded-lg">${esc(err && err.message ? err.message : String(err))}</div>
+        </div>
+      `;
+    }
   }
 
-  /* --- SUBVISTA A: GALERÍA DE CARTAS FORJADAS --- */
   function renderGalleryView(allCards) {
     const S = window.TCGSchema;
+    const actionsList = S.LEGO_ACTIONS || S.ACTIONS || [];
     const hints = collectCatalogHints(allCards);
     const q = S.normKey(st.q);
 
@@ -99,7 +124,7 @@
             <i class="fa-solid fa-hammer text-[#facc15]"></i>
             <span>La Forja (${allCards.length} cartas)</span>
           </h1>
-          <p class="text-[11px] text-slate-400">${S.KEYWORDS.length} Palabras Clave · ${S.LEGO_ACTIONS.length} Bloques LEGO · Niveles universales (1 a ∞)</p>
+          <p class="text-[11px] text-slate-400">${S.KEYWORDS.length} Palabras Clave · ${actionsList.length} Bloques LEGO · Niveles universales (1 a ∞)</p>
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
@@ -114,7 +139,6 @@
         </div>
       </div>
 
-      <!-- Filtros de Colección -->
       <div class="p-2.5 rounded-2xl bg-[#111824] border border-white/10 flex flex-wrap items-center gap-2">
         <input type="text" value="${esc(st.q)}" placeholder="Buscar por nombre, franquicia o etiqueta..."
                oninput="TCGForge.setGalleryQuery(this.value)"
@@ -139,7 +163,6 @@
         </select>
       </div>
 
-      <!-- Cuadrícula de Cartas -->
       <div id="tcg-forge-grid">
         ${renderGalleryGridHTML(filtered)}
       </div>
@@ -194,7 +217,6 @@
     `;
   }
 
-  /* --- SUBVISTA B: EDITOR DE CARTA CON PESTAÑAS 1..∞ Y DESPLEGABLE DE KEYWORDS --- */
   function renderEditorView(allCards) {
     const S = window.TCGSchema;
     if (!st.draft) st.draft = S.createBlankCard('unit');
@@ -211,7 +233,6 @@
     const tokenPool = allCards.filter(c => c.type === 'token' && c.id !== d.id);
 
     return `
-      <!-- Barra Superior de Guardado -->
       <div class="p-2.5 rounded-2xl bg-[#111824] border border-white/10 flex flex-wrap items-center justify-between gap-2">
         <button type="button" onclick="TCGForge.backToGallery()"
                 class="h-8 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold">
@@ -227,7 +248,6 @@
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-[212px_minmax(0,1fr)] gap-3.5 items-start">
-        <!-- COLUMNA IZQUIERDA: VISTA PREVIA EN VIVO -->
         <div class="p-2.5 rounded-2xl bg-[#111824] border border-white/10 flex flex-col items-center gap-2 md:sticky md:top-0">
           <div class="flex flex-wrap gap-1 justify-center w-full">
             ${d.levels.map((_, idx) => `
@@ -247,9 +267,7 @@
           </div>
         </div>
 
-        <!-- COLUMNA DERECHA: CONTROLES MODULARES -->
         <div class="space-y-3">
-          <!-- 1. IDENTIDAD GLOBAL DE LA CARTA -->
           <div class="p-3 rounded-2xl bg-[#111824] border border-white/10 space-y-2.5">
             <div class="text-[11px] font-black text-[#facc15] uppercase">1. Identidad Global y Códice</div>
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -306,7 +324,6 @@
             </div>
           </div>
 
-          <!-- 2. BARRA UNIVERSAL DE NIVELES (1 A ∞) + PESTAÑA TRONO -->
           <div class="p-3 rounded-2xl bg-[#111824] border border-white/10 space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-[11px] font-black text-[#facc15] uppercase">2. Formas y Niveles (${d.levels.length})</span>
@@ -317,7 +334,7 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5">
-              ${d.levels.map((lvItem, idx) => `
+              ${d.levels.map((_, idx) => `
                 <button type="button" onclick="TCGForge.selectLevel(${idx})"
                         class="h-8 px-3 rounded-xl text-xs font-black border ${
                           st.scope === 'lv' && st.activeLv === idx
@@ -340,7 +357,6 @@
             </div>
           </div>
 
-          <!-- 3. PANEL DE LA PESTAÑA ACTIVA -->
           ${st.scope === 'cmd'
             ? renderCommanderTabPanel(d, tokenPool)
             : renderLevelTabPanel(d, lv, st.activeLv, hasNextLv, typ, tokenPool)}
@@ -375,10 +391,9 @@
     const availKws = S.KEYWORDS
       .filter(k => !activeIds.has(k.id))
       .slice()
-      .sort((a, b) => a.label.localeCompare(b.label, 'es'));
+      .sort((a, b) => String(a.label).localeCompare(String(b.label)));
 
     return `
-      <!-- Datos, Arte y Atributos de este Nivel -->
       <div class="p-3 rounded-2xl bg-[#111824] border border-white/10 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="text-xs font-black text-white">Configuración de Nivel ${lvIdx + 1}</span>
@@ -412,7 +427,6 @@
           </div>
         </div>
 
-        <!-- Controles de Encuadre Manual del Arte -->
         <div class="p-2 rounded-xl bg-[#090d14] border border-white/10 grid grid-cols-3 gap-2 items-center">
           <div>
             <label class="text-[9.5px] font-bold text-slate-400">Encuadre X (${Math.round(f.x ?? 50)}%)</label>
@@ -434,7 +448,6 @@
           </div>
         </div>
 
-        <!-- Estadísticas / Velocidad en este Nivel -->
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
           ${typ.hasStats ? `
             <div>
@@ -474,7 +487,6 @@
             </div>` : ''}
         </div>
 
-        <!-- Selector Desplegable Compacto de Palabras Clave -->
         ${typ.hasStats ? `
           <div class="p-2.5 rounded-xl bg-[#090d14] border border-white/10 space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -522,7 +534,6 @@
           </div>` : ''}
       </div>
 
-      <!-- Bloques LEGO de Habilidades en este Nivel -->
       <div class="p-3 rounded-2xl bg-[#111824] border border-white/10 space-y-2.5">
         <div class="flex items-center justify-between">
           <span class="text-xs font-black text-[#facc15]">🧩 Bloques LEGO (Nivel ${lvIdx + 1})</span>
@@ -534,15 +545,17 @@
         ${renderBlocksListHTML(lv.blocks, false, tokenPool)}
       </div>
 
-      <!-- Condición de Subida al Siguiente Nivel (SOLO si existe Nv siguiente) -->
       ${hasNextLv ? renderLevelUpRuleBox(lv.levelUpRule, lvIdx + 2) : ''}
     `;
   }
 
   function renderBlocksListHTML(blocks, isCmd, tokenPool) {
     const S = window.TCGSchema;
-    const trigList = isCmd ? S.CMD_TRIGGERS : S.LEGO_TRIGGERS;
-    const sortedKws = S.KEYWORDS.slice().sort((a, b) => a.label.localeCompare(b.label, 'es'));
+    const trigList = isCmd ? (S.CMD_TRIGGERS || S.COMMANDER_TRIGGERS) : (S.LEGO_TRIGGERS || S.TRIGGERS);
+    const condList = S.LEGO_CONDITIONS || S.CONDITIONS || [];
+    const actList  = S.LEGO_ACTIONS || S.ACTIONS || [];
+    const tgtList  = S.LEGO_TARGETS || S.TARGETS || [];
+    const sortedKws = S.KEYWORDS.slice().sort((a, b) => String(a.label).localeCompare(String(b.label)));
 
     if (!blocks || blocks.length === 0) {
       return `<div class="text-[11px] text-slate-500 py-3 text-center bg-[#090d14] rounded-xl border border-dashed border-white/10">Sin bloques LEGO en esta pestaña.</div>`;
@@ -551,7 +564,7 @@
     return `
       <div class="space-y-2">
         ${blocks.map((b, idx) => {
-          const actMeta = S.byId(S.LEGO_ACTIONS, b.action) || S.LEGO_ACTIONS[0];
+          const actMeta = S.byId(actList, b.action) || actList[0] || {};
           const kwTargetMeta = actMeta.needsKeyword ? S.byId(S.KEYWORDS, b.keywordId) : null;
           const showAmount = actMeta.needsAmount || Boolean(kwTargetMeta?.hasValue);
 
@@ -576,7 +589,7 @@
                   <label class="text-[9px] text-slate-400">2. Condición</label>
                   <select onchange="TCGForge.setBlockProp(${idx}, 'condition', this.value, ${isCmd})"
                           class="w-full h-7 px-1.5 rounded-lg bg-[#111824] border border-white/10 text-[10.5px] font-bold text-white">
-                    ${S.LEGO_CONDITIONS.map(c => `<option value="${c.id}" ${b.condition === c.id ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
+                    ${condList.map(c => `<option value="${c.id}" ${b.condition === c.id ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
                   </select>
                 </div>
 
@@ -584,7 +597,7 @@
                   <label class="text-[9px] text-slate-400">3. Acción</label>
                   <select onchange="TCGForge.setBlockProp(${idx}, 'action', this.value, ${isCmd})"
                           class="w-full h-7 px-1.5 rounded-lg bg-[#111824] border border-white/10 text-[10.5px] font-bold text-amber-200">
-                    ${S.LEGO_ACTIONS.map(a => `<option value="${a.id}" ${b.action === a.id ? 'selected' : ''}>${esc(a.label)}</option>`).join('')}
+                    ${actList.map(a => `<option value="${a.id}" ${b.action === a.id ? 'selected' : ''}>${esc(a.label)}</option>`).join('')}
                   </select>
                 </div>
 
@@ -592,12 +605,11 @@
                   <label class="text-[9px] text-slate-400">4. Objetivo</label>
                   <select onchange="TCGForge.setBlockProp(${idx}, 'target', this.value, ${isCmd})"
                           class="w-full h-7 px-1.5 rounded-lg bg-[#111824] border border-white/10 text-[10.5px] font-bold text-white">
-                    ${S.LEGO_TARGETS.map(t => `<option value="${t.id}" ${b.target === t.id ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}
+                    ${tgtList.map(t => `<option value="${t.id}" ${b.target === t.id ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}
                   </select>
                 </div>
               </div>
 
-              <!-- Parámetros Dinámicos del Bloque -->
               <div class="flex flex-wrap items-end gap-2 pt-0.5">
                 ${actMeta.needsKeyword ? `
                   <div>
@@ -694,8 +706,9 @@
 
   function renderLevelUpRuleBox(rule, nextLvNum) {
     const S = window.TCGSchema;
+    const tplList = S.LEVELUP_TEMPLATES || S.LEVEL_UP_TEMPLATES || [];
     const r = rule || S.createLevelUpRule();
-    const tpl = S.byId(S.LEVELUP_TEMPLATES, r.templateId) || S.LEVELUP_TEMPLATES[0];
+    const tpl = S.byId(tplList, r.templateId) || tplList[0] || {};
 
     return `
       <div class="p-3 rounded-2xl bg-amber-500/10 border border-amber-400/40 space-y-2">
@@ -705,7 +718,7 @@
             <label class="text-[10px] font-bold text-slate-300">Requisito</label>
             <select onchange="TCGForge.setRuleProp('templateId', this.value, true)"
                     class="w-full h-8 px-2 rounded-xl bg-[#090d14] border border-amber-400/35 text-xs font-bold text-white">
-              ${S.LEVELUP_TEMPLATES.map(t => `<option value="${t.id}" ${r.templateId === t.id ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}
+              ${tplList.map(t => `<option value="${t.id}" ${r.templateId === t.id ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}
             </select>
           </div>
 
@@ -738,14 +751,14 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 2. API PÚBLICA DE LA FORJA
+   * 2. API PÚBLICA Y AUTO-ENGANCHE A TCGApp
    * ------------------------------------------------------------------------ */
   window.TCGForge = {
     render: renderForge,
 
     setGalleryQuery(val) {
       st.q = val || '';
-      const allCards = (window.TCGBridge.getState().cards || []).map(c => window.TCGSchema.normalizeCard(c));
+      const allCards = safeNormalizeAll((window.TCGBridge.getState() || {}).cards || []);
       const S = window.TCGSchema;
       const q = S.normKey(st.q);
       const filtered = allCards.filter(c => {
@@ -759,10 +772,7 @@
       if (grid) grid.innerHTML = renderGalleryGridHTML(filtered);
     },
 
-    setGalleryFilter(k, val) {
-      st[k] = val;
-      renderForge();
-    },
+    setGalleryFilter(k, val) { st[k] = val; renderForge(); },
 
     newCard(type = 'unit') {
       st.draft = window.TCGSchema.createBlankCard(type);
@@ -773,7 +783,7 @@
     },
 
     editCard(cardId) {
-      const raw = (window.TCGBridge.getState().cards || []).find(c => c.id === cardId);
+      const raw = ((window.TCGBridge.getState() || {}).cards || []).find(c => c.id === cardId);
       if (!raw) return;
       st.draft = window.TCGSchema.normalizeCard(raw);
       st.scope = 'lv';
@@ -782,10 +792,7 @@
       renderForge();
     },
 
-    backToGallery() {
-      st.subView = 'gallery';
-      renderForge();
-    },
+    backToGallery() { st.subView = 'gallery'; renderForge(); },
 
     setRootProp(key, val, fullRender = false) {
       if (!st.draft) return;
@@ -804,16 +811,8 @@
       refreshPreviewOnly();
     },
 
-    selectLevel(idx) {
-      st.scope = 'lv';
-      st.activeLv = idx;
-      renderForge();
-    },
-
-    selectCmdScope() {
-      st.scope = 'cmd';
-      renderForge();
-    },
+    selectLevel(idx) { st.scope = 'lv'; st.activeLv = idx; renderForge(); },
+    selectCmdScope() { st.scope = 'cmd'; renderForge(); },
 
     addLevel() {
       if (!st.draft) return;
@@ -962,7 +961,7 @@
       }
       st.draft.updatedAt = Date.now();
       const clean = S.normalizeCard(st.draft);
-      const cards = (window.TCGBridge.getState().cards || []).slice();
+      const cards = ((window.TCGBridge.getState() || {}).cards || []).slice();
       const idx = cards.findIndex(c => c.id === clean.id);
       if (idx > -1) cards[idx] = clean;
       else cards.unshift(clean);
@@ -973,27 +972,27 @@
 
     async duplicateCard(cardId) {
       const S = window.TCGSchema;
-      const found = (window.TCGBridge.getState().cards || []).find(c => c.id === cardId);
+      const found = ((window.TCGBridge.getState() || {}).cards || []).find(c => c.id === cardId);
       if (!found) return;
       const copy = S.normalizeCard(found);
       copy.id = S.uid('crd');
       copy.levels[0].name = `${copy.levels[0].name} (Copia)`;
       S.syncRootFromLevel0(copy);
       copy.updatedAt = Date.now();
-      await persistCards([copy, ...(window.TCGBridge.getState().cards || [])]);
+      await persistCards([copy, ...((window.TCGBridge.getState() || {}).cards || [])]);
       renderForge();
     },
 
     async deleteCard(cardId) {
       if (!confirm('¿Eliminar esta carta de tu Forja?')) return;
-      const cards = (window.TCGBridge.getState().cards || []).filter(c => c.id !== cardId);
+      const cards = ((window.TCGBridge.getState() || {}).cards || []).filter(c => c.id !== cardId);
       await persistCards(cards);
       renderForge();
     },
 
     async loadSamplePack() {
       const S = window.TCGSchema;
-      const cur = (window.TCGBridge.getState().cards || []).slice();
+      const cur = ((window.TCGBridge.getState() || {}).cards || []).slice();
       const make = (id, type, color, cost, name, atk, hp, kws = []) => {
         const c = S.createBlankCard(type);
         c.id = id; c.color = color; c.cost = cost; c.franchiseName = 'Base';
@@ -1018,7 +1017,7 @@
     }
   };
 
-  document.addEventListener('DOMContentLoaded', () => {
+  function bindForgeToApp() {
     if (window.TCGApp && !window.TCGApp._forgeHooked) {
       window.TCGApp._forgeHooked = true;
       const orig = window.TCGApp.switchView.bind(window.TCGApp);
@@ -1027,5 +1026,14 @@
         if (viewId === 'forge') renderForge();
       };
     }
+    const host = document.getElementById('view-forge');
+    if (host && !host.classList.contains('hidden')) {
+      renderForge();
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    bindForgeToApp();
+    setTimeout(bindForgeToApp, 180);
   });
 })();

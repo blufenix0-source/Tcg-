@@ -1,5 +1,5 @@
 /* ==========================================================================
- * MÓDULO 1 (V4) — ESQUEMA UNIVERSAL + REGISTRO MODULAR DE PLUGINS (TCGRegistry)
+ * MÓDULO 1 (V5) — ESQUEMA UNIVERSAL + FIX ZOOM LEGACY + REGISTRO MODULAR
  * Archivo: js/schema-lego.js
  * ========================================================================== */
 (function () {
@@ -36,12 +36,24 @@
     else arr.push(item);
   }
 
-  function imgFrameStyle(frame) {
+  /* Convierte automáticamente zoom legacy en porcentaje (100..260) a escala real (1.0..2.6) */
+  function normalizeZoom(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return 1;
+    return n > 5 ? +(n / 100).toFixed(2) : n;
+  }
+
+  function normalizeFrame(frame) {
     const f = frame || {};
     const x = Number.isFinite(Number(f.x ?? f.posX)) ? Number(f.x ?? f.posX) : 50;
     const y = Number.isFinite(Number(f.y ?? f.posY)) ? Number(f.y ?? f.posY) : 25;
-    const z = Number.isFinite(Number(f.zoom ?? f.scale)) && Number(f.zoom ?? f.scale) > 0 ? Number(f.zoom ?? f.scale) : 1;
-    return `object-fit:cover;object-position:${x}% ${y}%;transform:scale(${z});transform-origin:${x}% ${y}%;`;
+    const zoom = normalizeZoom(f.zoom ?? f.scale);
+    return { x, y, zoom };
+  }
+
+  function imgFrameStyle(frame) {
+    const f = normalizeFrame(frame);
+    return `object-fit:cover;object-position:${f.x}% ${f.y}%;transform:scale(${f.zoom});transform-origin:${f.x}% ${f.y}%;`;
   }
 
   /* ------------------------------------------------------------------------
@@ -231,7 +243,7 @@
     { id: 'cards_played',      label: 'Jugar X+ Hechizos/Equipos/Terrenos',      needsGoal: true, needsTag: true, supportsReset: true },
     { id: 'units_summoned',    label: 'Invocar X+ Unidades (con etiqueta opc.)', needsGoal: true, needsTag: true, supportsReset: true },
     { id: 'afflictions_done',  label: 'Aturdir/Quemar/Silenciar/Empujar X veces',needsGoal: true, supportsReset: true },
-    { id: 'nexus_threshold',   label: 'Curar o Drena X+ de vida',                needsGoal: true, supportsReset: true },
+    { id: 'nexus_threshold',   label: 'Curar o Drenar X+ de vida',               needsGoal: true, supportsReset: true },
     { id: 'units_died',        label: 'Han muerto X+ unidades',                  needsGoal: true, supportsReset: true },
     { id: 'shields_broken',    label: 'Se han roto X+ Escudos',                  needsGoal: true, supportsReset: true },
     { id: 'awaken_mana',       label: 'Despertar Activo: Pagar X💎 en mesa',     needsGoal: true }
@@ -241,12 +253,13 @@
    * 3. REGISTRO DE PLUGINS MODULARES (PARA js/extensions.js)
    * ------------------------------------------------------------------------ */
   const TCGRegistry = {
-    keywordHooks: {},      // { [kwId]: { onModifyStats, canEnterLane, ... } }
-    keywordDefs: {},       // { [kwId]: def }
-    actionHandlers: {},    // { [actId]: (G, ctx, b, tgts, E) => void }
-    conditionHandlers: {}, // { [condId]: (G, ctx, b, E) => boolean }
-    levelUpHandlers: {},   // { [tplId]: (G, side, targetCtx, laneIdx, rule, E) => boolean }
-    statusBadges: [],      // [ (G, unit, laneIdx, E) => [{ text, cls }] ]
+    keywordHooks: {},
+    keywordDefs: {},
+    actionHandlers: {},
+    conditionHandlers: {},
+    levelUpHandlers: {},
+    engineHooks: [],
+    statusBadges: [],
 
     registerKeyword(def) {
       if (!def || !def.id) return;
@@ -307,13 +320,17 @@
       if (typeof def.check === 'function') this.levelUpHandlers[def.id] = def.check;
     },
 
+    registerGlobalHook(hookObj) {
+      if (hookObj && typeof hookObj === 'object') this.engineHooks.push(hookObj);
+    },
+
     registerStatusBadge(fn) {
       if (typeof fn === 'function') this.statusBadges.push(fn);
     }
   };
 
   /* ------------------------------------------------------------------------
-   * 4. CONSTRUCTORES Y NORMALIZACIÓN UNIVERSAL DE NIVELES (1 A ∞)
+   * 4. CONSTRUCTORES Y NORMALIZACIÓN COMPATIBLE CON V1..V5
    * ------------------------------------------------------------------------ */
   function createLegoBlock(trigger = 'on_play') {
     return {
@@ -339,6 +356,13 @@
     return { templateId: 'strikes_dealt', goal: 2, filterTag: '', resetOnDeath: false };
   }
 
+  function normalizeKeywordEntry(k) {
+    if (!k) return null;
+    if (typeof k === 'string') return { id: k, value: 1 };
+    if (typeof k === 'object' && k.id) return { id: k.id, value: Math.max(1, Number(k.value) || 1) };
+    return null;
+  }
+
   function createBlankLevel(type = 'unit', levelNum = 1, baseName = '') {
     const defaultTrigger = (type === 'spell' || type === 'emergency') ? 'spell_resolve'
       : type === 'terrain' ? 'aura_lane' : 'on_play';
@@ -362,6 +386,83 @@
     };
   }
 
+  function normalizeCard(raw) {
+    if (!raw || typeof raw !== 'object') return createBlankCard('unit');
+    const c = JSON.parse(JSON.stringify(raw));
+    if (c.id === undefined || c.id === null || c.id === '') c.id = uid('crd');
+    if (!byId(CARD_TYPES, c.type)) c.type = 'unit';
+    if (!byId(COLORS, c.color)) c.color = 'neutral';
+    c.cost = c.type === 'emergency' ? 0 : Math.max(0, Number(c.cost ?? 2));
+    c.codexTags = Array.isArray(c.codexTags) ? c.codexTags.filter(Boolean) : [];
+    c.commanderBlocks = Array.isArray(c.commanderBlocks) ? c.commanderBlocks : [];
+
+    const rootImg = c.image || c.img || c.art || '';
+
+    if (!Array.isArray(c.levels) || c.levels.length === 0) {
+      c.levels = [{
+        id: uid('lv'),
+        name: c.name || '',
+        image: rootImg,
+        imgFrame: normalizeFrame(c.imgFrame),
+        atk: Number.isFinite(Number(c.atk)) ? Number(c.atk) : (c.type === 'equipment' ? 1 : 2),
+        hp:  Number.isFinite(Number(c.hp))  ? Number(c.hp)  : (c.type === 'equipment' ? 1 : 3),
+        pilotBonusAtk: Number(c.pilotBonusAtk ?? 2),
+        pilotBonusHp:  Number(c.pilotBonusHp ?? 2),
+        spellSpeed: c.spellSpeed || (c.type === 'emergency' ? 'burst' : 'fast'),
+        keywords: Array.isArray(c.keywords) ? c.keywords.map(normalizeKeywordEntry).filter(Boolean) : [],
+        blocks:   Array.isArray(c.blocks) ? c.blocks : [],
+        levelUpRule: Object.assign(createLevelUpRule(), c.levelUpRule || {})
+      }];
+    } else {
+      c.levels = c.levels.map((lv, idx) => ({
+        id: lv.id || uid('lv'),
+        name: lv.name || (idx === 0 ? (c.name || '') : `${c.name || 'Carta'} (Nv.${idx + 1})`),
+        image: lv.image || lv.img || lv.art || (idx === 0 ? rootImg : ''),
+        imgFrame: normalizeFrame(lv.imgFrame || (idx === 0 ? c.imgFrame : null)),
+        atk: Number.isFinite(Number(lv.atk)) ? Number(lv.atk) : Number(c.atk ?? 2),
+        hp:  Number.isFinite(Number(lv.hp))  ? Number(lv.hp)  : Number(c.hp ?? 3),
+        pilotBonusAtk: Number(lv.pilotBonusAtk ?? c.pilotBonusAtk ?? 2),
+        pilotBonusHp:  Number(lv.pilotBonusHp ?? c.pilotBonusHp ?? 2),
+        spellSpeed: lv.spellSpeed || c.spellSpeed || (c.type === 'emergency' ? 'burst' : 'fast'),
+        keywords: Array.isArray(lv.keywords) ? lv.keywords.map(normalizeKeywordEntry).filter(Boolean) : [],
+        blocks:   Array.isArray(lv.blocks) ? lv.blocks : [],
+        levelUpRule: Object.assign(createLevelUpRule(), lv.levelUpRule || {})
+      }));
+    }
+
+    const lv0 = c.levels[0];
+    c.name          = lv0.name || c.name || '';
+    lv0.name        = c.name;
+    c.image         = lv0.image || '';
+    c.imgFrame      = normalizeFrame(lv0.imgFrame);
+    c.atk           = Number(lv0.atk ?? 0);
+    c.hp            = Number(lv0.hp ?? 1);
+    c.pilotBonusAtk = Number(lv0.pilotBonusAtk ?? 2);
+    c.pilotBonusHp  = Number(lv0.pilotBonusHp ?? 2);
+    c.spellSpeed    = lv0.spellSpeed || (c.type === 'emergency' ? 'burst' : 'fast');
+    c.keywords      = Array.isArray(lv0.keywords) ? lv0.keywords : [];
+    c.blocks        = Array.isArray(lv0.blocks) ? lv0.blocks : [];
+    return c;
+  }
+
+  function syncRootFromLevel0(card) {
+    if (!card || !Array.isArray(card.levels) || card.levels.length === 0) return card;
+    const lv0 = card.levels[0];
+    if (lv0.name || !card.name) card.name = lv0.name || card.name || '';
+    else lv0.name = card.name;
+    lv0.imgFrame    = normalizeFrame(lv0.imgFrame);
+    card.image      = lv0.image || '';
+    card.imgFrame   = normalizeFrame(lv0.imgFrame);
+    card.atk        = Number(lv0.atk ?? 0);
+    card.hp         = Number(lv0.hp ?? 1);
+    card.pilotBonusAtk = Number(lv0.pilotBonusAtk ?? 2);
+    card.pilotBonusHp  = Number(lv0.pilotBonusHp ?? 2);
+    card.spellSpeed = lv0.spellSpeed || (card.type === 'emergency' ? 'burst' : 'fast');
+    card.keywords   = Array.isArray(lv0.keywords) ? lv0.keywords : [];
+    card.blocks     = Array.isArray(lv0.blocks) ? lv0.blocks : [];
+    return card;
+  }
+
   function createBlankCard(type = 'unit') {
     const lv0 = createBlankLevel(type, 1, '');
     const card = {
@@ -377,73 +478,11 @@
       levels: [lv0],
       updatedAt: Date.now()
     };
-    return syncRootHelper(card);
-  }
-
-  function normalizeCard(raw) {
-    if (!raw || typeof raw !== 'object') return createBlankCard('unit');
-    const c = JSON.parse(JSON.stringify(raw));
-    if (!byId(CARD_TYPES, c.type)) c.type = 'unit';
-    if (!byId(COLORS, c.color)) c.color = 'neutral';
-    c.cost = c.type === 'emergency' ? 0 : Math.max(0, Number(c.cost ?? 2));
-    c.codexTags = Array.isArray(c.codexTags) ? c.codexTags.filter(Boolean) : [];
-    c.commanderBlocks = Array.isArray(c.commanderBlocks) ? c.commanderBlocks : [];
-
-    if (!Array.isArray(c.levels) || c.levels.length === 0) {
-      c.levels = [{
-        id: uid('lv'),
-        name: c.name || '',
-        image: c.image || '',
-        imgFrame: Object.assign({ x: 50, y: 25, zoom: 1 }, c.imgFrame || {}),
-        atk: Number(c.atk ?? (c.type === 'equipment' ? 1 : 2)),
-        hp:  Number(c.hp ?? (c.type === 'equipment' ? 1 : 3)),
-        pilotBonusAtk: Number(c.pilotBonusAtk ?? 2),
-        pilotBonusHp:  Number(c.pilotBonusHp ?? 2),
-        spellSpeed: c.spellSpeed || (c.type === 'emergency' ? 'burst' : 'fast'),
-        keywords: Array.isArray(c.keywords) ? c.keywords : [],
-        blocks:   Array.isArray(c.blocks) ? c.blocks : [],
-        levelUpRule: createLevelUpRule()
-      }];
-    } else {
-      c.levels = c.levels.map((lv, idx) => ({
-        id: lv.id || uid('lv'),
-        name: lv.name || (idx === 0 ? (c.name || '') : `${c.name || 'Carta'} (Nv.${idx + 1})`),
-        image: lv.image ?? (idx === 0 ? (c.image || '') : ''),
-        imgFrame: Object.assign({ x: 50, y: 25, zoom: 1 }, lv.imgFrame || (idx === 0 ? c.imgFrame : null) || {}),
-        atk: Number(lv.atk ?? c.atk ?? 2),
-        hp:  Number(lv.hp ?? c.hp ?? 3),
-        pilotBonusAtk: Number(lv.pilotBonusAtk ?? c.pilotBonusAtk ?? 2),
-        pilotBonusHp:  Number(lv.pilotBonusHp ?? c.pilotBonusHp ?? 2),
-        spellSpeed: lv.spellSpeed || c.spellSpeed || (c.type === 'emergency' ? 'burst' : 'fast'),
-        keywords: Array.isArray(lv.keywords) ? lv.keywords : [],
-        blocks:   Array.isArray(lv.blocks) ? lv.blocks : [],
-        levelUpRule: Object.assign(createLevelUpRule(), lv.levelUpRule || {})
-      }));
-    }
-
-    const lv0 = c.levels[0];
-    c.name          = lv0.name || c.name || '';
-    lv0.name        = c.name;
-    c.image         = lv0.image || '';
-    c.imgFrame      = Object.assign({ x: 50, y: 25, zoom: 1 }, lv0.imgFrame || {});
-    c.atk           = Number(lv0.atk ?? 0);
-    c.hp            = Number(lv0.hp ?? 1);
-    c.pilotBonusAtk = Number(lv0.pilotBonusAtk ?? 2);
-    c.pilotBonusHp  = Number(lv0.pilotBonusHp ?? 2);
-    c.spellSpeed    = lv0.spellSpeed || (c.type === 'emergency' ? 'burst' : 'fast');
-    c.keywords      = Array.isArray(lv0.keywords) ? lv0.keywords : [];
-    c.blocks        = Array.isArray(lv0.blocks) ? lv.blocks : [];
-    return c;
-  }
-
-  function syncRootHelper(c) {
-    const n = normalizeCard(c);
-    Object.assign(c, n);
-    return c;
+    return syncRootFromLevel0(card);
   }
 
   function addCardLevel(card) {
-    if (!Array.isArray(card.levels) || card.levels.length === 0) normalizeCard(card);
+    if (!Array.isArray(card.levels) || card.levels.length === 0) Object.assign(card, normalizeCard(card));
     const prev = card.levels[card.levels.length - 1];
     const nextNum = card.levels.length + 1;
     const baseTitle = (card.levels[0]?.name || card.name || 'Carta').replace(/\s*\(Nv\.\d+\)\s*$/i, '');
@@ -463,7 +502,7 @@
     if (!Array.isArray(card.levels) || card.levels.length <= 1) return 0;
     const idx = Math.max(0, Math.min(card.levels.length - 1, Number(levelIdx) || 0));
     card.levels.splice(idx, 1);
-    syncRootHelper(card);
+    syncRootFromLevel0(card);
     return Math.max(0, Math.min(card.levels.length - 1, idx - 1));
   }
 
@@ -480,6 +519,7 @@
       cost: card.cost,
       franchiseName: card.franchiseName,
       codexTags: card.codexTags,
+      imgFrame: normalizeFrame(lv.imgFrame),
       _levelIndex: clamped,
       _totalLevels: lvArr.length,
       _hasNextLevel: clamped < lvArr.length - 1
@@ -487,7 +527,7 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 5. TEXTO LEGIBLE EN ESPAÑOL (SOPORTA PLUGINS DINÁMICOS DE extensions.js)
+   * 5. TEXTO LEGIBLE EN ESPAÑOL Y VALIDADOR DE MAZOS
    * ------------------------------------------------------------------------ */
   function formatLegoBlockText(b) {
     if (!b || !b.action) return '';
@@ -505,7 +545,6 @@
     const condPrefix = (cond && cond.short) ? `${cond.short} ` : '';
     let body = '';
 
-    // Si la acción viene de un plugin en extensions.js con su propio formateador, lo usa directo
     if (actMeta && typeof actMeta.format === 'function') {
       body = actMeta.format(b, tgt, durTxt);
       return `${trigPrefix}${condPrefix}${body}.`.replace(/\.\.$/, '.');
@@ -561,7 +600,7 @@
       case 'copy_keywords':   body = `Copia las Palabras Clave de ${tgt}${durTxt}`; break;
       case 'tutor_draw':      body = `Busca en tu mazo 1 carta (${b.poolFilter && b.poolFilter !== 'any' ? b.poolFilter : 'cualquiera'})`; break;
       case 'steal_copy':      body = `Copia ${b.amount ?? 1} carta(s) del rival a tu mano`; break;
-      case 'discard_hand':    body = `Descarta ${b.amount ?? 1} carta(s) (${tgt})`; break;
+      case 'discard_hand':    body = `Descartar ${b.amount ?? 1} carta(s) (${tgt})`; break;
       case 'ramp_mana':       body = `Gana +${b.amount ?? 1}💎 de Maná máximo`; break;
       case 'mod_shield':      body = `Modifica ${b.amount ?? 1} seg. de Escudo (${tgt})`; break;
       default:                body = actMeta?.label || b.action;
@@ -609,12 +648,9 @@
     return `▲ Nv.${nextLevelNum}: ${map[rule.templateId] || tplMeta?.label || rule.templateId}`;
   }
 
-  /* ------------------------------------------------------------------------
-   * 6. VALIDADOR DE MAZOS Y RENDERIZADOR VISUAL
-   * ------------------------------------------------------------------------ */
   function validateDeck(deck, allCards) {
     const errors = [];
-    const cardMap = new Map((allCards || []).map(c => [c.id, c]));
+    const cardMap = new Map((allCards || []).map(c => [String(c.id), c]));
     const isCmd = deck?.mode === 'commander';
 
     let totalCards = 0, totalChamps = 0;
@@ -631,19 +667,19 @@
     };
 
     if (isCmd) {
-      const cmd = deck.commanderId ? cardMap.get(deck.commanderId) : null;
+      const cmd = deck.commanderId ? cardMap.get(String(deck.commanderId)) : null;
       if (!cmd || cmd.type !== 'champion') errors.push('Asigna 1 Campeón en la Zona de Mando (👑).');
       else registerMeta(cmd);
     }
 
     (deck?.cards || []).forEach(({ cardId, qty }) => {
-      const c = cardMap.get(cardId);
+      const c = cardMap.get(String(cardId));
       if (!c) return;
       const n = Math.max(0, Number(qty) || 0);
       totalCards += n;
       if (c.type === 'champion') totalChamps += n;
       if (n > 3) errors.push(`Máx. 3 copias de "${c.name}".`);
-      if (isCmd && deck.commanderId === cardId) errors.push('El Commander no puede repetirse dentro del mazo.');
+      if (isCmd && String(deck.commanderId) === String(cardId)) errors.push('El Commander no puede repetirse dentro del mazo.');
       registerMeta(c);
     });
 
@@ -654,7 +690,7 @@
       if (totalChamps > 6) errors.push(`Máx. 6 Campeones en Modo Clásico (${totalChamps}/6).`);
     }
 
-    const shields = (deck?.emergencyTechIds || []).filter(id => cardMap.has(id)).length;
+    const shields = (deck?.emergencyTechIds || []).filter(id => cardMap.has(String(id))).length;
     if (shields < 3) errors.push(`Asigna las 3 Técnicas de Emergencia (${shields}/3).`);
 
     const usedColors = Array.from(colorSet);
@@ -696,7 +732,7 @@
 
         <div class="h-[112px] bg-[#060910] relative overflow-hidden flex items-center justify-center border-b border-white/10">
           ${face.image
-            ? `<img src="${face.image}" class="w-full h-full pointer-events-none" style="${imgFrameStyle(face.imgFrame)}" />`
+            ? `<img src="${face.image}" referrerpolicy="no-referrer" class="w-full h-full pointer-events-none" style="${imgFrameStyle(face.imgFrame)}" />`
             : `<i class="fa-solid ${typ.icon} text-3xl opacity-30" style="color:${clr.hex}"></i>`}
 
           <div class="absolute top-1 left-1 flex flex-wrap gap-1">
@@ -763,7 +799,7 @@
 
   window.TCGRegistry = TCGRegistry;
   window.TCGSchema = {
-    uid, normKey, byId, upsertById, imgFrameStyle,
+    uid, normKey, byId, upsertById, normalizeZoom, normalizeFrame, imgFrameStyle,
     COLORS, CARD_TYPES, SPELL_SPEEDS, KEYWORDS,
     LEGO_TRIGGERS, TRIGGERS: LEGO_TRIGGERS,
     CMD_TRIGGERS, COMMANDER_TRIGGERS: CMD_TRIGGERS,
@@ -772,7 +808,7 @@
     LEGO_TARGETS, TARGETS: LEGO_TARGETS,
     LEVELUP_TEMPLATES, LEVEL_UP_TEMPLATES: LEVELUP_TEMPLATES,
     createLegoBlock, createLevelUpRule, createBlankLevel, createBlankCard,
-    syncRootFromLevel0: syncRootHelper, normalizeCard, addCardLevel, removeCardLevel, getCardLevelFace,
+    syncRootFromLevel0, normalizeCard, addCardLevel, removeCardLevel, getCardLevelFace,
     formatLegoBlockText, formatLevelUpRuleText, formatLevelUpText: formatLevelUpRuleText,
     validateDeck
   };

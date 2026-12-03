@@ -1,11 +1,19 @@
 /* ==========================================================================
- * MÓDULO 4A (V3) — NÚCLEO DEL MOTOR (NIVELES 1..∞ + 32 PALABRAS CLAVE)
+ * MÓDULO 4A (V4) — NÚCLEO DEL MOTOR + ENCHUFES UNIVERSALES DE PLUGINS (HOOKS)
  * Archivo: js/engine-core.js
  * ========================================================================== */
 (function () {
   'use strict';
 
   const TCGEngine = (window.TCGEngine = window.TCGEngine || {});
+
+  // Asegurar contenedor de hooks globales en TCGRegistry
+  if (window.TCGRegistry) {
+    window.TCGRegistry.engineHooks = window.TCGRegistry.engineHooks || [];
+    window.TCGRegistry.registerGlobalHook = function (hookObj) {
+      if (hookObj && typeof hookObj === 'object') this.engineHooks.push(hookObj);
+    };
+  }
 
   function uid(p) {
     return `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -45,6 +53,68 @@
     return (card.codexTags || []).some(t => S.normKey(t) === f);
   }
 
+  /* Ejecutores de Enchufes (Hooks) para js/extensions.js */
+  function runEngineHook(hookName, ...args) {
+    const list = window.TCGRegistry?.engineHooks || [];
+    for (let i = 0; i < list.length; i++) {
+      if (typeof list[i][hookName] === 'function') {
+        list[i][hookName](...args, TCGEngine);
+      }
+    }
+  }
+
+  function getRawUnitKeywords(G, unit) {
+    if (!unit || unit.silenced) return [];
+    const map = new Map();
+    const put = (k) => {
+      if (!k || !k.id) return;
+      const prev = map.get(k.id);
+      map.set(k.id, { id: k.id, value: Math.max(prev?.value || 0, Number(k.value) || 1) });
+    };
+    const face = getUnitActiveFace(G, unit);
+    (face?.keywords || []).forEach(put);
+    (unit.permKeywords || []).forEach(put);
+    (unit.tempKeywords || []).forEach(put);
+    if (unit.equipment) {
+      const eqFace = getEquipmentActiveFace(G, unit.equipment);
+      (eqFace?.keywords || []).forEach(put);
+    }
+    return Array.from(map.values());
+  }
+
+  function runUnitKeywordHooks(G, unit, laneIdx, hookName, ...extraArgs) {
+    const results = [];
+    if (!unit || unit.silenced) return results;
+    const regHooks = window.TCGRegistry?.keywordHooks || {};
+    const effKws = getUnitEffective(G, unit, laneIdx).keywords;
+    for (let i = 0; i < effKws.length; i++) {
+      const kw = effKws[i];
+      const fn = regHooks[kw.id]?.[hookName];
+      if (typeof fn === 'function') {
+        results.push(fn(G, unit, laneIdx, kw.value || 1, ...extraArgs, TCGEngine));
+      }
+    }
+    return results;
+  }
+
+  function getModifiedActionAmount(G, ctx, block, baseAmt) {
+    let amt = Math.max(0, Number(baseAmt) || 0);
+    const regHooks = window.TCGRegistry?.keywordHooks || {};
+    if (ctx?.side) {
+      getSideUnits(G, ctx.side).forEach(u => {
+        if (u.silenced) return;
+        const eff = getUnitEffective(G, u, u._laneIdx);
+        eff.keywords.forEach(kw => {
+          const fn = regHooks[kw.id]?.onModifyActionAmount;
+          if (typeof fn === 'function') {
+            amt = fn(G, ctx, block, amt, kw.value || 1, u, TCGEngine);
+          }
+        });
+      });
+    }
+    return Math.max(0, amt);
+  }
+
   function createSeenStats() {
     return { cardsPlayed: 0, unitsSummoned: 0, afflictionsDone: 0, healedOrDrained: 0, unitsDied: 0, shieldsBroken: 0 };
   }
@@ -53,6 +123,7 @@
     return {
       cardId,
       levelIdx: Math.max(0, Number(levelIdx) || 0),
+      flags: {},
       baseStats: bearerUnit
         ? Object.assign({}, bearerUnit.stats)
         : { strikes: 0, attacks: 0, nexusStrikes: 0, kills: 0, damageDealt: 0, survivedHits: 0, devoured: 0 },
@@ -72,6 +143,7 @@
       cardId,
       owner,
       levelIdx: Math.max(0, Number(levelIdx) || 0),
+      flags: {},
       seenStats: createSeenStats()
     };
   }
@@ -132,6 +204,7 @@
       hand: [],
       graveyard: [],
       mulliganMarks: {},
+      flags: {},
       commandZone: cmdCard ? {
         cardId: cmdCard.id,
         inZone: true,
@@ -198,6 +271,7 @@
       stack: [],
       combat: null,
       pendingDiscover: null,
+      roundFlags: { player: {}, ai: {}, global: {} },
       globalStats: { unitsDied: 0, shieldsBroken: 0 },
       sides: {
         player: createSideState('player', opts.playerDeck, cardMap, mode),
@@ -289,6 +363,7 @@
     G.priority = G.attackToken;
     G.consecutivePasses = 0;
     G.attackUsedThisRound = false;
+    G.roundFlags = { player: {}, ai: {}, global: {} };
 
     ['player', 'ai'].forEach(sd => {
       const S = G.sides[sd];
@@ -310,6 +385,7 @@
         u.tempHp = 0;
         u.fixedStatsRound = null;
         u.tempKeywords = [];
+        u.roundFlags = {};
         if (u.silencedRound) { u.silenced = false; u.silencedRound = false; }
       });
     });
@@ -319,6 +395,7 @@
     if (typeof TCGEngine.fireRoundStartHooks === 'function') {
       TCGEngine.fireRoundStartHooks(G);
     }
+    runEngineHook('onRoundStart', G);
     checkAllLevelUps(G);
   }
 
@@ -388,7 +465,7 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 3. UNIDADES, EQUIPAMIENTOS Y CÁLCULO DE LAS 32 PALABRAS CLAVE
+   * 3. UNIDADES, EQUIPAMIENTOS Y CÁLCULO DE KEYWORDS + HOOKS MODULARES
    * ------------------------------------------------------------------------ */
   function createUnitInstance(G, side, card, opts = {}) {
     const base = G.cardMap.get(card.id) || card;
@@ -406,8 +483,8 @@
       permHp: 0,
       tempAtk: 0,
       tempHp: 0,
-      fixedStatsPerm: null,  // { atk, hp }
-      fixedStatsRound: null, // { atk, maxHp }
+      fixedStatsPerm: null,
+      fixedStatsRound: null,
       damage: 0,
       armorBroken: 0,
       permKeywords: [],
@@ -425,6 +502,8 @@
       exhausted: false,
       burnStacks: 0,
       returnControlSide: null,
+      flags: {},      // Estado libre persistente para plugins (ej. bombDmg, incurable)
+      roundFlags: {}, // Estado libre por ronda para plugins (ej. dodgedFirst, dieAtRoundEnd)
       pilot: null,
       equipment: null,
       capturedUnits: [],
@@ -456,6 +535,12 @@
         logEvt(G, `✦ Sintonía de "${face?.name}": +1 Spell Mana.`);
       }
     }
+    const regHooks = window.TCGRegistry?.keywordHooks || {};
+    kws.forEach(k => {
+      if (typeof regHooks[k.id]?.onInit === 'function') {
+        regHooks[k.id].onInit(G, unit, k.value || 1, TCGEngine);
+      }
+    });
   }
 
   function getUnitEffective(G, unit, laneIdx = -1) {
@@ -500,7 +585,7 @@
       const tFace = getTerrainActiveFace(G, G.lanes[laneIdx].terrain);
       (tFace?.blocks || []).filter(b => b.trigger === 'aura_lane').forEach(b => {
         if (b.action === 'buff_stats' && !unit.fixedStatsRound) { atk += Number(b.atkMod || 0); maxHp += Number(b.hpMod || 0); }
-        if (b.action === 'grant_keyword' && !unit.silenced) addKw({ id: b.keywordId, value: 1 });
+        if (b.action === 'grant_keyword' && !unit.silenced) addKw({ id: b.keywordId, value: Number(b.amount) || 1 });
       });
     }
 
@@ -510,17 +595,15 @@
       (cmdCard?.commanderBlocks || []).filter(b => b.trigger === 'cmd_passive').forEach(b => {
         if (b.target === 'synergy_allies' && !matchesUnitSynergy(cmdCard, baseCard)) return;
         if (b.action === 'buff_stats' && !unit.fixedStatsRound) { atk += Number(b.atkMod || 0); maxHp += Number(b.hpMod || 0); }
-        if (b.action === 'grant_keyword' && !unit.silenced) addKw({ id: b.keywordId, value: 1 });
+        if (b.action === 'grant_keyword' && !unit.silenced) addKw({ id: b.keywordId, value: Number(b.amount) || 1 });
       });
     }
 
-    // Limpieza de estados consumibles de Palabras Clave
     if (unit.stealthBroken) kwMap.delete('stealth');
     if (unit.immortalUsed)  kwMap.delete('immortal');
     if (!unit.reflectShield) kwMap.delete('reflect');
     else if (!unit.silenced && !kwMap.has('reflect')) addKw({ id: 'reflect', value: 1 });
 
-    // Bonificadores dinámicos (Impulso y Berserker)
     if (!unit.silenced) {
       if (kwMap.has('rush') && unit.enteredRound === G.round) {
         atk += (kwMap.get('rush').value || 1);
@@ -529,6 +612,29 @@
         atk += (kwMap.get('berserker').value || 1);
       }
     }
+
+    // Enchufes de modificación de estadísticas propias y del enemigo enfrente (ej. Gravedad)
+    const statsCtx = { atk, maxHp, kwMap, addKw };
+    const regHooks = window.TCGRegistry?.keywordHooks || {};
+    if (!unit.silenced) {
+      Array.from(kwMap.values()).forEach(kw => {
+        if (typeof regHooks[kw.id]?.onModifyStats === 'function') {
+          regHooks[kw.id].onModifyStats(G, unit, laneIdx, statsCtx, kw.value || 1, TCGEngine);
+        }
+      });
+    }
+    if (laneIdx >= 0) {
+      const oppU = G.lanes[laneIdx]?.units[opp(unit.owner)];
+      if (oppU && !oppU.silenced) {
+        getRawUnitKeywords(G, oppU).forEach(okw => {
+          if (typeof regHooks[okw.id]?.onModifyFrontEnemy === 'function') {
+            regHooks[okw.id].onModifyFrontEnemy(G, oppU, unit, laneIdx, statsCtx, okw.value || 1, TCGEngine);
+          }
+        });
+      }
+    }
+    atk = statsCtx.atk;
+    maxHp = statsCtx.maxHp;
 
     if (unit.frozen) atk = 0;
     atk = Math.max(0, atk);
@@ -578,11 +684,24 @@
 
     const face = window.TCGSchema.getCardLevelFace(card, card._levelIndex || 0);
     const kws = face?.keywords || card.keywords || [];
-    const hasFly = kws.some(k => k.id === 'flying' || k.id === 'all_terrain');
-    const hasAmp = kws.some(k => k.id === 'amphibious' || k.id === 'all_terrain');
+    const regHooks = window.TCGRegistry?.keywordHooks || {};
 
-    if (lane.kind === 'air' && !hasFly) return false;
-    if (lane.kind === 'water' && !hasAmp) return false;
+    let hookAllowDomain = false;
+    for (let i = 0; i < kws.length; i++) {
+      const fn = regHooks[kws[i].id]?.canEnterLane;
+      if (typeof fn === 'function') {
+        const res = fn(card, lane, existingAlly, kws[i].value || 1, G, TCGEngine);
+        if (res === false) return false;
+        if (res === true) hookAllowDomain = true;
+      }
+    }
+
+    if (!hookAllowDomain) {
+      const hasFly = kws.some(k => k.id === 'flying' || k.id === 'all_terrain');
+      const hasAmp = kws.some(k => k.id === 'amphibious' || k.id === 'all_terrain');
+      if (lane.kind === 'air' && !hasFly) return false;
+      if (lane.kind === 'water' && !hasAmp) return false;
+    }
 
     if (!existingAlly) return true;
 
@@ -601,23 +720,53 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 4. DAÑO, MUERTE, PALABRAS CLAVE DE IMPACTO Y SÚPER-BLOQUEO
+   * 4. DAÑO, CURACIÓN, MUERTE Y ENCHUFES DE IMPACTO / SUPERVIVENCIA
    * ------------------------------------------------------------------------ */
   function dealDamageToUnit(G, targetUnit, laneIdx, rawAmount, opts = {}) {
     if (!targetUnit || rawAmount <= 0) return { dealt: 0, killed: false };
     const atkUnit = opts.attackerUnit || null;
     const atkLane = typeof opts.attackerLaneIdx === 'number' ? opts.attackerLaneIdx : -1;
 
-    // 1. Ejecutor: doble daño a enemigos heridos, Aturdidos o Quemados
+    // 1. Ejecutor + Hooks previos de daño (ej. Epitafio, Desviar Infortunio, Solar)
     if (atkUnit && unitHasKeyword(G, atkUnit, 'executioner', atkLane)) {
       if (targetUnit.damage > 0 || targetUnit.stunned || targetUnit.burnStacks > 0) {
         rawAmount *= 2;
       }
     }
 
+    const dmgCtx = {
+      amount: rawAmount,
+      piercing: Boolean(opts.piercing),
+      lethal: Boolean(opts.lethal),
+      canceled: false,
+      attackerUnit: atkUnit,
+      attackerLaneIdx: atkLane,
+      isCombatStrike: Boolean(opts.isCombatStrike),
+      isStrike: Boolean(opts.isStrike)
+    };
+
+    if (atkUnit) runUnitKeywordHooks(G, atkUnit, atkLane, 'onBeforeDamage', dmgCtx, 'attacker', targetUnit, laneIdx);
+    runUnitKeywordHooks(G, targetUnit, laneIdx, 'onBeforeDamage', dmgCtx, 'defender', atkUnit, atkLane);
+    runEngineHook('onBeforeUnitDamage', G, targetUnit, laneIdx, dmgCtx);
+
+    if (dmgCtx.canceled || dmgCtx.amount <= 0) return { dealt: 0, killed: false };
+
+    // Desvío opcional si un plugin o carta marcó roundFlags.redirectNextDamage
+    if (targetUnit.roundFlags?.redirectNextDamage && !opts.fromRedirect) {
+      targetUnit.roundFlags.redirectNextDamage = false;
+      const enemies = getSideUnits(G, opp(targetUnit.owner));
+      logEvt(G, `✨ Infortunio desviado lejos de "${getUnitActiveFace(G, targetUnit)?.name}".`);
+      if (enemies.length > 0) {
+        const pick = enemies[Math.floor(Math.random() * enemies.length)];
+        return dealDamageToUnit(G, pick, pick._laneIdx, dmgCtx.amount, { fromRedirect: true });
+      }
+      dealDamageToNexus(G, opp(targetUnit.owner), dmgCtx.amount, targetUnit);
+      return { dealt: 0, killed: false };
+    }
+
     const eff = getUnitEffective(G, targetUnit, laneIdx);
-    const piercing = Boolean(opts.piercing);
-    const lethal   = Boolean(opts.lethal);
+    const piercing = dmgCtx.piercing;
+    const lethal   = dmgCtx.lethal;
 
     // 2. Barrera (ignorada por Perforante)
     if (targetUnit.barrier && !piercing) {
@@ -628,7 +777,7 @@
 
     // 3. Blindaje X y Corrosivo
     const reduction = piercing ? 0 : eff.armorVal;
-    const finalDmg = Math.max(0, rawAmount - reduction);
+    const finalDmg = Math.max(0, dmgCtx.amount - reduction);
 
     if ((opts.isCombatStrike || opts.isStrike) && atkUnit && unitHasKeyword(G, atkUnit, 'corrosive', atkLane)) {
       targetUnit.permAtk -= 1;
@@ -646,6 +795,20 @@
           healNexus(G, atkUnit.owner, finalDmg);
         }
       }
+
+      // Hooks posteriores al daño (ej. Repercusión, Giro Áureo, Solar)
+      const resCtx = {
+        dealt: finalDmg,
+        targetUnit,
+        targetLaneIdx: laneIdx,
+        attackerUnit: atkUnit,
+        attackerLaneIdx: atkLane,
+        isCombatStrike: Boolean(opts.isCombatStrike),
+        isStrike: Boolean(opts.isStrike)
+      };
+      if (atkUnit) runUnitKeywordHooks(G, atkUnit, atkLane, 'onAfterDamage', resCtx, 'attacker');
+      runUnitKeywordHooks(G, targetUnit, laneIdx, 'onAfterDamage', resCtx, 'defender');
+      runEngineHook('onAfterUnitDamage', G, resCtx);
     }
 
     // 4. Espinas X en golpes de combate
@@ -666,7 +829,7 @@
     const isDead = (finalDmg > 0 && lethal) || (curEff.maxHp - targetUnit.damage <= 0);
 
     if (isDead) {
-      // 5. Inmortal: sobrevive con 1 HP la primera vez
+      // 5. Inmortal o Hooks de prevención de muerte (ej. Determinación)
       if (!targetUnit.immortalUsed && unitHasKeyword(G, targetUnit, 'immortal', laneIdx)) {
         targetUnit.immortalUsed = true;
         targetUnit.damage = Math.max(0, curEff.maxHp - 1);
@@ -675,9 +838,16 @@
         return { dealt: finalDmg, killed: false };
       }
 
+      const deathCtx = { preventDeath: false, maxHp: curEff.maxHp, forceSacrifice: false };
+      runUnitKeywordHooks(G, targetUnit, laneIdx, 'onBeforeDeath', deathCtx);
+      if (deathCtx.preventDeath) {
+        targetUnit.damage = Math.max(0, curEff.maxHp - 1);
+        checkAllLevelUps(G);
+        return { dealt: finalDmg, killed: false };
+      }
+
       if (atkUnit) {
         atkUnit.stats.kills += 1;
-        // 6. Furia X: gana +X/+X al destruir un enemigo y seguir vivo
         const realAtkLn = atkLane >= 0 ? atkLane : G.lanes.findIndex(l => l.units[atkUnit.owner]?.uid === atkUnit.uid);
         if (realAtkLn >= 0 && G.lanes[realAtkLn]?.units[atkUnit.owner]?.uid === atkUnit.uid) {
           const aEff = getUnitEffective(G, atkUnit, realAtkLn);
@@ -704,27 +874,57 @@
     return { dealt: finalDmg, killed: false };
   }
 
+  function healUnit(G, targetUnit, laneIdx, amount, healerSide = null) {
+    if (!targetUnit || amount <= 0) return 0;
+    if (targetUnit.flags?.incurable || targetUnit.roundFlags?.incurable) {
+      logEvt(G, `🚫 "${getUnitActiveFace(G, targetUnit)?.name}" es Incurable.`);
+      return 0;
+    }
+    const healCtx = { amount, canceled: false };
+    runEngineHook('onBeforeHeal', G, targetUnit, laneIdx, healCtx);
+    if (healCtx.canceled || healCtx.amount <= 0 || targetUnit.damage <= 0) return 0;
+
+    const before = targetUnit.damage;
+    targetUnit.damage = Math.max(0, targetUnit.damage - healCtx.amount);
+    const healed = before - targetUnit.damage;
+    const sd = healerSide || targetUnit.owner;
+    if (healed > 0 && G.sides[sd]) {
+      G.sides[sd].stats.healedOrDrained += healCtx.amount;
+      forEachSideSeenTarget(G, sd, seen => { seen.healedOrDrained += healCtx.amount; });
+      checkAllLevelUps(G);
+    }
+    return healed;
+  }
+
   function killUnitInLane(G, side, laneIdx, opts = {}) {
     const lane = G.lanes[laneIdx];
     const u = lane?.units[side];
     if (!u) return false;
 
-    // Protección de Inmortal frente a efectos de ejecución directa (salvo sacrificio/transformación)
-    if (!opts.bypassImmortal && !opts.forceSacrifice && !u.immortalUsed && unitHasKeyword(G, u, 'immortal', laneIdx)) {
+    if (!opts.bypassImmortal && !opts.forceSacrifice) {
       const curEff = getUnitEffective(G, u, laneIdx);
-      u.immortalUsed = true;
-      u.damage = Math.max(0, curEff.maxHp - 1);
-      logEvt(G, `♾ Inmortal: "${curEff.face.name}" sobrevivió a la aniquilación con 1 HP.`);
-      checkAllLevelUps(G);
-      return false;
+      if (!u.immortalUsed && unitHasKeyword(G, u, 'immortal', laneIdx)) {
+        u.immortalUsed = true;
+        u.damage = Math.max(0, curEff.maxHp - 1);
+        logEvt(G, `♾ Inmortal: "${curEff.face.name}" sobrevivió a la aniquilación con 1 HP.`);
+        checkAllLevelUps(G);
+        return false;
+      }
+      const deathCtx = { preventDeath: false, maxHp: curEff.maxHp, forceSacrifice: false };
+      runUnitKeywordHooks(G, u, laneIdx, 'onBeforeDeath', deathCtx);
+      if (deathCtx.preventDeath) {
+        u.damage = Math.max(0, curEff.maxHp - 1);
+        checkAllLevelUps(G);
+        return false;
+      }
     }
 
     const face = getUnitActiveFace(G, u);
     lane.units[side] = null;
     logEvt(G, `💀 "${face?.name || 'Unidad'}" fue destruida en ${lane.label}.`);
 
-    // 1. Reciclar Equipamiento a la mano del dueño conservando su nivel
     if (u.equipment) {
+      const eqFlags = u.equipment.flags || {};
       const S = G.sides[side];
       if (S.hand.length < 10) {
         S.hand.push({
@@ -736,14 +936,18 @@
         });
       }
       u.equipment = null;
+      if (eqFlags.bombDmg) {
+        runEngineHook('onBombTriggered', G, side, laneIdx, eqFlags.bombDmg);
+      }
     }
 
-    // 2. Disparar Último Aliento
-    if (!u.silenced && !opts.skipLastBreath && typeof TCGEngine.fireUnitTrigger === 'function') {
+    const suppressLB = Boolean(opts.skipLastBreath || u.flags?.noLastBreath || u.roundFlags?.noLastBreath);
+    if (!u.silenced && !suppressLB && typeof TCGEngine.fireUnitTrigger === 'function') {
       TCGEngine.fireUnitTrigger(G, u, laneIdx, 'last_breath');
     }
 
-    // 3. Liberar unidades Capturadas
+    runEngineHook('onUnitDied', G, u, laneIdx, opts);
+
     if (u.capturedUnits?.length) {
       u.capturedUnits.forEach(cap => {
         cap.damage = 0;
@@ -753,7 +957,6 @@
       u.capturedUnits = [];
     }
 
-    // 4. Eyección de Emergencia del Piloto
     if (u.pilot) {
       const pilot = u.pilot;
       u.pilot = null;
@@ -764,7 +967,6 @@
       }
     }
 
-    // 5. Zona de Mando o Cementerio (si era robado temporalmente, cae al cementerio de su dueño original)
     const graveOwner = u.returnControlSide || side;
     const S = G.sides[graveOwner];
     if (u.isCommander && S.commandZone) {
@@ -775,15 +977,14 @@
       S.graveyard.unshift({ uid: u.uid, cardId: u.baseCardId, levelIdx: u.levelIdx || 0, name: face?.name || '' });
     }
 
-    // 6. Contadores globales y Carroñero (+1/+0 a unidades con Scavenger)
     G.globalStats.unitsDied += 1;
     ['player', 'ai'].forEach(sd => {
       forEachSideSeenTarget(G, sd, seen => { seen.unitsDied += 1; });
       G.lanes.forEach(ln => {
         const au = ln.units[sd];
-        if (au && au.uid !== u.uid && unitHasKeyword(G, au, 'scavenger', ln.index)) {
-          au.permAtk += 1;
-        }
+        if (!au || au.uid === u.uid) return;
+        if (unitHasKeyword(G, au, 'scavenger', ln.index)) au.permAtk += 1;
+        runUnitKeywordHooks(G, au, ln.index, 'onAnyUnitDied', u);
       });
     });
 
@@ -797,7 +998,24 @@
   function dealDamageToNexus(G, targetSide, amount, attackerUnit = null, opts = {}) {
     if (G.winner || amount <= 0) return 0;
 
-    // 1. Vínculo Vital: un aliado con Lifelink intercepta la mitad del daño al Nexo
+    if (G.roundFlags?.[targetSide]?.redirectNextNexusDamage && !opts.fromRedirect) {
+      G.roundFlags[targetSide].redirectNextNexusDamage = false;
+      const enemies = getSideUnits(G, opp(targetSide));
+      logEvt(G, `✨ Daño al Nexo desviado hacia el rival.`);
+      if (enemies.length > 0) {
+        const pick = enemies[Math.floor(Math.random() * enemies.length)];
+        dealDamageToUnit(G, pick, pick._laneIdx, amount, { fromRedirect: true });
+      } else {
+        dealDamageToNexus(G, opp(targetSide), amount, null, { fromRedirect: true });
+      }
+      return 0;
+    }
+
+    const nexusCtx = { amount, canceled: false, attackerUnit };
+    runEngineHook('onBeforeNexusDamage', G, targetSide, nexusCtx);
+    if (nexusCtx.canceled || nexusCtx.amount <= 0) return 0;
+    amount = nexusCtx.amount;
+
     if (!opts.fromLifelink && amount > 0) {
       const linkLane = G.lanes.find(ln => ln.units[targetSide] && unitHasKeyword(G, ln.units[targetSide], 'lifelink', ln.index));
       if (linkLane) {
@@ -812,7 +1030,6 @@
 
     const S = G.sides[targetSide];
 
-    // 2. Medidor de Súper-Bloqueo de 8 segmentos
     if (S.shieldsLeft > 0) {
       const roll = 1 + Math.floor(Math.random() * 3);
       S.shieldCharge += roll;
@@ -854,6 +1071,7 @@
   function healNexus(G, side, amount) {
     if (amount <= 0) return 0;
     const S = G.sides[side];
+    if (S.flags?.incurable || G.roundFlags?.[side]?.incurable) return 0;
     const before = S.hp;
     S.hp = Math.min(S.maxHp, S.hp + amount);
     const gained = Math.max(1, S.hp - before);
@@ -864,10 +1082,16 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 5. EVALUADOR UNIVERSAL DE NIVELES (1 A ∞) PARA LAS 8 CLASES DE CARTAS
+   * 5. EVALUADOR UNIVERSAL DE NIVELES (1 A ∞) + SOPORTE DE PLUGINS
    * ------------------------------------------------------------------------ */
   function evaluateLevelRule(G, side, targetCtx, laneIdx, rule) {
     if (!rule || !rule.templateId || rule.templateId === 'awaken_mana') return false;
+
+    const customFn = window.TCGRegistry?.levelUpHandlers?.[rule.templateId];
+    if (typeof customFn === 'function') {
+      return Boolean(customFn(G, side, targetCtx, laneIdx, rule, TCGEngine));
+    }
+
     const goal = Math.max(1, Number(rule.goal) || 1);
     const S = G.sides[side];
     const allies = getSideUnits(G, side);
@@ -999,11 +1223,12 @@
 
   Object.assign(TCGEngine, {
     uid, opp, shuffle, clone, logEvt, matchesTagFilter, matchesUnitSynergy,
+    runEngineHook, getRawUnitKeywords, runUnitKeywordHooks, getModifiedActionAmount,
     createEquipmentInstance, getEquipmentActiveFace, createTerrainInstance, getTerrainActiveFace, forEachSideSeenTarget,
     createMatch, drawCards, toggleMulliganIndex, confirmMulligan, startNewRound,
     getHandCardUnlockedLevel, resolveHandEntryCard, getEffectiveCardCost, getCommanderCost, canAffordCard, spendMana,
     createUnitInstance, getUnitActiveFace, applyInitialShieldFlags, getUnitEffective, unitHasKeyword, isUnitImmovable,
-    canCardEnterLane, getSideUnits, dealDamageToUnit, killUnitInLane, dealDamageToNexus, healNexus,
+    canCardEnterLane, getSideUnits, dealDamageToUnit, healUnit, killUnitInLane, dealDamageToNexus, healNexus,
     evaluateLevelRule, evaluateChampionRule: evaluateLevelRule,
     levelUpUnit, levelUpEquipment, levelUpTerrain, checkAllLevelUps
   });

@@ -543,21 +543,25 @@
     `;
   }
 
-  /* --- MODAL RÁPIDO PARA INSPECCIONAR CARTA COMPLETA Y SUS NIVELES --- */
+   /* --- MODAL RÁPIDO PARA INSPECCIONAR CARTA COMPLETA Y SUS NIVELES (1..∞) --- */
   function renderInspectModal(allCards) {
-    const c = allCards.find(x => x.id === st.inspectCardId);
-    if (!c) return '';
+    const raw = allCards.find(x => x.id === st.inspectCardId);
+    if (!raw) return '';
+    const c = window.TCGSchema.normalizeCard(raw);
     const isChamp = c.type === 'champion';
-    const lvIdx = st.inspectScope === 'lv1' ? 1 : st.inspectScope === 'lv2' ? 2 : 0;
+    const showTabs = isChamp || c.levels.length > 1;
+    const m = /^lv(\d+)$/.exec(st.inspectScope || '');
+    const lvIdx = m ? Math.min(c.levels.length - 1, Number(m[1])) : 0;
 
     return `
       <div onclick="TCGDecks.closeInspect()" class="fixed inset-0 z-[90] bg-black/80 flex items-center justify-center p-4">
-        <div onclick="event.stopPropagation()" class="bg-[#111824] border border-white/20 rounded-2xl p-4 flex flex-col items-center gap-3 shadow-2xl">
-          ${isChamp ? `
+        <div onclick="event.stopPropagation()" class="bg-[#111824] border border-white/20 rounded-2xl p-4 flex flex-col items-center gap-3 shadow-2xl max-w-full">
+          ${showTabs ? `
             <div class="flex flex-wrap gap-1.5 justify-center">
-              <button type="button" onclick="TCGDecks.setInspectScope('cmd')"
-                      class="px-2.5 py-1 rounded-lg text-[10.5px] font-black ${st.inspectScope === 'cmd' ? 'bg-amber-400 text-black' : 'bg-[#090d14] text-amber-200'}">👑 Trono</button>
-              ${(c.levels || []).map((lv, i) => `
+              ${isChamp ? `
+                <button type="button" onclick="TCGDecks.setInspectScope('cmd')"
+                        class="px-2.5 py-1 rounded-lg text-[10.5px] font-black ${st.inspectScope === 'cmd' ? 'bg-amber-400 text-black' : 'bg-[#090d14] text-amber-200'}">👑 Trono</button>` : ''}
+              ${c.levels.map((_, i) => `
                 <button type="button" onclick="TCGDecks.setInspectScope('lv${i}')"
                         class="px-2.5 py-1 rounded-lg text-[10.5px] font-black ${st.inspectScope === `lv${i}` ? 'bg-amber-400 text-black' : 'bg-[#090d14] text-white'}">Nivel ${i + 1}</button>
               `).join('')}

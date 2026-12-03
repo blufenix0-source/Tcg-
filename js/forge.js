@@ -1,5 +1,5 @@
 /* ==========================================================================
- * MÓDULO 2 (V2) — LA FORJA CON NIVELES UNIVERSALES (1 A ∞) EN TODA CATEGORÍA
+ * MÓDULO 2 (V3) — LA FORJA (NIVELES 1..∞ + DESPLEGABLE ESCALABLE DE KEYWORDS)
  * Archivo: js/forge.js
  * ========================================================================== */
 (function () {
@@ -44,8 +44,8 @@
       });
     }
     return {
-      franchises: Array.from(franSet).filter(Boolean).sort((a, b) => a.localeCompare(b)),
-      tags: Array.from(tagSet).filter(Boolean).sort((a, b) => a.localeCompare(b))
+      franchises: Array.from(franSet).filter(Boolean).sort((a, b) => a.localeCompare(b, 'es')),
+      tags: Array.from(tagSet).filter(Boolean).sort((a, b) => a.localeCompare(b, 'es'))
     };
   }
 
@@ -99,7 +99,7 @@
             <i class="fa-solid fa-hammer text-[#facc15]"></i>
             <span>La Forja (${allCards.length} cartas)</span>
           </h1>
-          <p class="text-[11px] text-slate-400">Niveles universales activos: cualquier carta puede tener 1 sola cara o infinitas evoluciones.</p>
+          <p class="text-[11px] text-slate-400">${S.KEYWORDS.length} Palabras Clave · ${S.LEGO_ACTIONS.length} Bloques LEGO · Niveles universales (1 a ∞)</p>
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
@@ -194,7 +194,7 @@
     `;
   }
 
-  /* --- SUBVISTA B: EDITOR DE CARTA CON PESTAÑAS 1..∞ EN CUALQUIER CLASE --- */
+  /* --- SUBVISTA B: EDITOR DE CARTA CON PESTAÑAS 1..∞ Y DESPLEGABLE DE KEYWORDS --- */
   function renderEditorView(allCards) {
     const S = window.TCGSchema;
     if (!st.draft) st.draft = S.createBlankCard('unit');
@@ -340,7 +340,7 @@
             </div>
           </div>
 
-          <!-- 3. PANEL DE LA PESTAÑA ACTIVA (NIVEL ACTUAL O TRONO COMMANDER) -->
+          <!-- 3. PANEL DE LA PESTAÑA ACTIVA -->
           ${st.scope === 'cmd'
             ? renderCommanderTabPanel(d, tokenPool)
             : renderLevelTabPanel(d, lv, st.activeLv, hasNextLv, typ, tokenPool)}
@@ -370,6 +370,12 @@
   function renderLevelTabPanel(d, lv, lvIdx, hasNextLv, typ, tokenPool) {
     const S = window.TCGSchema;
     const f = lv.imgFrame || { x: 50, y: 25, zoom: 1 };
+    const activeKws = Array.isArray(lv.keywords) ? lv.keywords : [];
+    const activeIds = new Set(activeKws.map(k => k.id));
+    const availKws = S.KEYWORDS
+      .filter(k => !activeIds.has(k.id))
+      .slice()
+      .sort((a, b) => a.label.localeCompare(b.label, 'es'));
 
     return `
       <!-- Datos, Arte y Atributos de este Nivel -->
@@ -468,28 +474,51 @@
             </div>` : ''}
         </div>
 
-        <!-- Palabras Clave en este Nivel -->
+        <!-- Selector Desplegable Compacto de Palabras Clave -->
         ${typ.hasStats ? `
-          <div class="space-y-1.5">
-            <label class="text-[10px] font-bold text-slate-400">Palabras Clave en Nivel ${lvIdx + 1}</label>
-            <div class="flex flex-wrap gap-1.5">
-              ${S.KEYWORDS.map(kw => {
-                const found = (lv.keywords || []).find(x => x.id === kw.id);
-                return `
-                  <div class="inline-flex items-center gap-1 rounded-xl border px-2 py-1 text-[10.5px] font-black cursor-pointer ${
-                    found ? 'bg-white/15 border-white text-white' : 'bg-[#090d14] border-white/10 text-slate-400'
-                  }" onclick="TCGForge.toggleKeyword('${kw.id}')">
-                    <i class="fa-solid ${kw.icon}" style="color:${kw.color}"></i>
-                    <span>${esc(kw.label)}</span>
-                    ${found && kw.hasValue ? `
-                      <input type="number" min="1" max="10" value="${found.value || 1}"
-                             onclick="event.stopPropagation()"
-                             oninput="TCGForge.setKeywordVal('${kw.id}', Number(this.value)||1)"
-                             class="w-10 h-5 px-1 rounded bg-black text-center text-[10px] text-amber-300 border border-white/20" />
-                    ` : ''}
-                  </div>`;
-              }).join('')}
+          <div class="p-2.5 rounded-xl bg-[#090d14] border border-white/10 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <label class="text-[10px] font-black text-slate-300 uppercase">
+                Palabras Clave en Nivel ${lvIdx + 1} (${activeKws.length})
+              </label>
+              <div class="flex items-center gap-1.5 flex-1 sm:flex-initial min-w-[220px]">
+                <select id="tcg-kw-picker"
+                        class="flex-1 h-8 px-2.5 rounded-xl bg-[#111824] border border-white/15 text-xs font-bold text-white min-w-0">
+                  ${availKws.length === 0
+                    ? `<option value="">Todas añadidas</option>`
+                    : availKws.map(kw => `<option value="${kw.id}">${esc(kw.label)}${kw.hasValue ? ' (Valor X)' : ''}</option>`).join('')}
+                </select>
+                <button type="button" onclick="TCGForge.addSelectedKeyword()"
+                        ${availKws.length === 0 ? 'disabled' : ''}
+                        class="h-8 px-3 rounded-xl bg-[#facc15] disabled:opacity-40 text-black text-xs font-black flex-shrink-0">
+                  + Añadir
+                </button>
+              </div>
             </div>
+
+            ${activeKws.length === 0 ? `
+              <div class="text-[10.5px] text-slate-500 italic py-1">Sin palabras clave activas en este nivel.</div>
+            ` : `
+              <div class="flex flex-wrap gap-1.5 pt-0.5">
+                ${activeKws.map(item => {
+                  const meta = S.byId(S.KEYWORDS, item.id);
+                  if (!meta) return '';
+                  return `
+                    <div class="inline-flex items-center gap-1.5 rounded-xl bg-[#141d2e] border border-white/20 px-2.5 py-1 text-[11px] font-black text-white">
+                      <i class="fa-solid ${meta.icon}" style="color:${meta.color}"></i>
+                      <span>${esc(meta.label)}</span>
+                      ${meta.hasValue ? `
+                        <input type="number" min="1" max="20" value="${item.value || 1}"
+                               oninput="TCGForge.setKeywordVal('${meta.id}', Number(this.value)||1)"
+                               class="w-11 h-5 px-1 rounded bg-black text-center text-[10.5px] text-amber-300 border border-white/25" />
+                      ` : ''}
+                      <button type="button" onclick="TCGForge.removeKeyword('${meta.id}')"
+                              class="ml-0.5 w-4 h-4 rounded-full bg-rose-500/25 hover:bg-rose-500/45 text-rose-200 text-[9.5px] flex items-center justify-center">✕</button>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            `}
           </div>` : ''}
       </div>
 
@@ -513,6 +542,7 @@
   function renderBlocksListHTML(blocks, isCmd, tokenPool) {
     const S = window.TCGSchema;
     const trigList = isCmd ? S.CMD_TRIGGERS : S.LEGO_TRIGGERS;
+    const sortedKws = S.KEYWORDS.slice().sort((a, b) => a.label.localeCompare(b.label, 'es'));
 
     if (!blocks || blocks.length === 0) {
       return `<div class="text-[11px] text-slate-500 py-3 text-center bg-[#090d14] rounded-xl border border-dashed border-white/10">Sin bloques LEGO en esta pestaña.</div>`;
@@ -522,6 +552,9 @@
       <div class="space-y-2">
         ${blocks.map((b, idx) => {
           const actMeta = S.byId(S.LEGO_ACTIONS, b.action) || S.LEGO_ACTIONS[0];
+          const kwTargetMeta = actMeta.needsKeyword ? S.byId(S.KEYWORDS, b.keywordId) : null;
+          const showAmount = actMeta.needsAmount || Boolean(kwTargetMeta?.hasValue);
+
           return `
             <div class="p-2.5 rounded-xl bg-[#090d14] border border-white/15 space-y-2">
               <div class="flex items-center justify-between gap-2">
@@ -566,9 +599,18 @@
 
               <!-- Parámetros Dinámicos del Bloque -->
               <div class="flex flex-wrap items-end gap-2 pt-0.5">
-                ${actMeta.needsAmount ? `
+                ${actMeta.needsKeyword ? `
                   <div>
-                    <label class="text-[9px] text-slate-400">Cantidad</label>
+                    <label class="text-[9px] text-slate-400">Palabra Clave</label>
+                    <select onchange="TCGForge.setBlockProp(${idx}, 'keywordId', this.value, ${isCmd})"
+                            class="h-7 px-2 rounded-lg bg-[#111824] border border-white/15 text-[10.5px] font-bold text-white">
+                      ${sortedKws.map(k => `<option value="${k.id}" ${b.keywordId === k.id ? 'selected' : ''}>${esc(k.label)}</option>`).join('')}
+                    </select>
+                  </div>` : ''}
+
+                ${showAmount ? `
+                  <div>
+                    <label class="text-[9px] text-slate-400">${kwTargetMeta?.hasValue ? 'Valor (X)' : 'Cantidad'}</label>
                     <input type="number" min="1" max="30" value="${b.amount ?? 1}"
                            oninput="TCGForge.setBlockProp(${idx}, 'amount', Number(this.value)||1, ${isCmd}, false)"
                            class="w-16 h-7 px-2 rounded-lg bg-[#111824] border border-white/15 text-xs font-black text-white" />
@@ -576,25 +618,16 @@
 
                 ${actMeta.needsStats ? `
                   <div>
-                    <label class="text-[9px] text-amber-300">Mod ATK</label>
-                    <input type="number" min="-20" max="20" value="${b.atkMod ?? 1}"
+                    <label class="text-[9px] text-amber-300">ATK (X)</label>
+                    <input type="number" min="-20" max="30" value="${b.atkMod ?? 1}"
                            oninput="TCGForge.setBlockProp(${idx}, 'atkMod', Number(this.value)||0, ${isCmd}, false)"
                            class="w-16 h-7 px-2 rounded-lg bg-[#111824] border border-white/15 text-xs font-black text-amber-300" />
                   </div>
                   <div>
-                    <label class="text-[9px] text-rose-300">Mod HP</label>
-                    <input type="number" min="-20" max="20" value="${b.hpMod ?? 1}"
+                    <label class="text-[9px] text-rose-300">HP (Y)</label>
+                    <input type="number" min="-20" max="30" value="${b.hpMod ?? 1}"
                            oninput="TCGForge.setBlockProp(${idx}, 'hpMod', Number(this.value)||0, ${isCmd}, false)"
                            class="w-16 h-7 px-2 rounded-lg bg-[#111824] border border-white/15 text-xs font-black text-rose-300" />
-                  </div>` : ''}
-
-                ${actMeta.needsKeyword ? `
-                  <div>
-                    <label class="text-[9px] text-slate-400">Palabra Clave</label>
-                    <select onchange="TCGForge.setBlockProp(${idx}, 'keywordId', this.value, ${isCmd})"
-                            class="h-7 px-2 rounded-lg bg-[#111824] border border-white/15 text-[10.5px] font-bold text-white">
-                      ${S.KEYWORDS.map(k => `<option value="${k.id}" ${b.keywordId === k.id ? 'selected' : ''}>${esc(k.label)}</option>`).join('')}
-                    </select>
                   </div>` : ''}
 
                 ${actMeta.needsDuration ? `
@@ -620,7 +653,7 @@
 
                 ${actMeta.needsPoolFilter ? `
                   <div>
-                    <label class="text-[9px] text-slate-400">Filtro Descubrir</label>
+                    <label class="text-[9px] text-slate-400">Filtro Etiqueta/Clase</label>
                     <input type="text" value="${esc(b.poolFilter === 'any' ? '' : b.poolFilter)}" placeholder="Vacío = Cualquiera / Ej: Stand"
                            oninput="TCGForge.setBlockProp(${idx}, 'poolFilter', this.value.trim() || 'any', ${isCmd}, false)"
                            class="w-40 h-7 px-2 rounded-lg bg-[#111824] border border-white/15 text-[10.5px] text-white" />
@@ -628,7 +661,7 @@
 
                 ${actMeta.needsTokenRef ? `
                   <div>
-                    <label class="text-[9px] text-slate-400">Ficha a Invocar</label>
+                    <label class="text-[9px] text-slate-400">Ficha / Transformación</label>
                     <select onchange="TCGForge.setBlockProp(${idx}, 'tokenRef', this.value, ${isCmd})"
                             class="h-7 px-2 rounded-lg bg-[#111824] border border-white/15 text-[10.5px] font-bold text-white">
                       <option value="self_copy" ${b.tokenRef === 'self_copy' ? 'selected' : ''}>Clon de sí mismo</option>
@@ -840,14 +873,38 @@
       reader.readAsDataURL(file);
     },
 
+    addSelectedKeyword() {
+      const picker = document.getElementById('tcg-kw-picker');
+      if (!picker || !picker.value) return;
+      this.addKeyword(picker.value);
+    },
+
+    addKeyword(kwId) {
+      const lv = st.draft?.levels?.[st.activeLv];
+      if (!lv || !kwId) return;
+      if (!Array.isArray(lv.keywords)) lv.keywords = [];
+      if (!lv.keywords.some(k => k.id === kwId)) {
+        lv.keywords.push({ id: kwId, value: 1 });
+        renderForge();
+      }
+    },
+
+    removeKeyword(kwId) {
+      const lv = st.draft?.levels?.[st.activeLv];
+      if (!lv || !Array.isArray(lv.keywords)) return;
+      const idx = lv.keywords.findIndex(k => k.id === kwId);
+      if (idx > -1) {
+        lv.keywords.splice(idx, 1);
+        renderForge();
+      }
+    },
+
     toggleKeyword(kwId) {
       const lv = st.draft?.levels?.[st.activeLv];
       if (!lv) return;
       if (!Array.isArray(lv.keywords)) lv.keywords = [];
-      const idx = lv.keywords.findIndex(k => k.id === kwId);
-      if (idx > -1) lv.keywords.splice(idx, 1);
-      else lv.keywords.push({ id: kwId, value: 1 });
-      renderForge();
+      if (lv.keywords.some(k => k.id === kwId)) this.removeKeyword(kwId);
+      else this.addKeyword(kwId);
     },
 
     setKeywordVal(kwId, val) {

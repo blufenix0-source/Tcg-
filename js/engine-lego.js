@@ -1,6 +1,6 @@
 /* ==========================================================================
- * MÓDULO 4B — EJECUTOR LEGO PLUG&PLAY, PILA DE RESPUESTAS Y COMBATE 1-4-1
- * Archivo: tcg/js/engine-lego.js
+ * MÓDULO 4B (V3) — EJECUTOR DE 39 ACCIONES LEGO, PILA Y COMBATE 1-4-1
+ * Archivo: js/engine-lego.js
  * ========================================================================== */
 (function () {
   'use strict';
@@ -8,7 +8,7 @@
   const E = (window.TCGEngine = window.TCGEngine || {});
 
   /* ------------------------------------------------------------------------
-   * 1. CONDICIONES LEGO (LEALTAD, RESONANCIA Y ESTADOS DE MESA)
+   * 1. CONDICIONES LEGO, SIGILO, REFLEJO Y RESOLUCIÓN DE OBJETIVOS
    * ------------------------------------------------------------------------ */
   function checkLegoCondition(G, ctx, block) {
     const S = window.TCGSchema;
@@ -38,7 +38,7 @@
       case 'is_piloted':
         return Boolean(srcUnit && (srcUnit.pilot || srcUnit.equipment));
       case 'target_afflicted':
-        return E.getSideUnits(G, E.opp(side)).some(u => u.stunned || u.burnStacks > 0);
+        return E.getSideUnits(G, E.opp(side)).some(u => u.stunned || u.frozen || u.burnStacks > 0);
       case 'in_flank_or_terrain':
         return ctx.laneIdx === 0 || ctx.laneIdx === 5 || Boolean(G.lanes[ctx.laneIdx]?.terrain);
       case 'nexus_under_half':
@@ -50,18 +50,22 @@
     }
   }
 
-  /* ------------------------------------------------------------------------
-   * 2. RESOLUCIÓN DE OBJETIVOS (CON PROTECCIÓN DE GUARDIA Y ESCUDO DE HECHIZOS)
-   * ------------------------------------------------------------------------ */
   function resolveTargets(G, ctx, block) {
     const side = ctx.side;
     const enemySide = E.opp(side);
     const laneIdx = typeof ctx.laneIdx === 'number' ? ctx.laneIdx : -1;
     const chosen = ctx.targetSpec || null;
 
+    const actMeta = window.TCGSchema.byId(window.TCGSchema.LEGO_ACTIONS, block.action);
+    const isHostile = actMeta?.aiIntent === 'harm';
+
     const out = { units: [], nexusSides: [], handSide: null, laneIdx };
     const allies = E.getSideUnits(G, side);
-    const enemies = E.getSideUnits(G, enemySide);
+    const allEnemies = E.getSideUnits(G, enemySide);
+    // Las unidades enemigas en Sigilo no pueden ser elegidas individualmente por efectos hostiles
+    const targetableEnemies = isHostile
+      ? allEnemies.filter(u => !E.unitHasKeyword(G, u, 'stealth', u._laneIdx))
+      : allEnemies;
 
     const sortByAtk = (arr, asc) => arr.slice().sort((a, b) => {
       const aAtk = E.getUnitEffective(G, a, a._laneIdx).atk;
@@ -81,29 +85,31 @@
         }
         break;
       case 'chosen_enemy': {
-        // Si el rival tiene unidades con Guardia activas, protegen frente a selección individual
-        const guards = enemies.filter(u => !u.stunned && E.unitHasKeyword(G, u, 'guard', u._laneIdx));
+        const guards = targetableEnemies.filter(u => !u.stunned && E.unitHasKeyword(G, u, 'guard', u._laneIdx));
         let picked = (chosen && typeof chosen.laneIdx === 'number') ? G.lanes[chosen.laneIdx]?.units[enemySide] : null;
+        if (picked && isHostile && E.unitHasKeyword(G, picked, 'stealth', chosen.laneIdx)) {
+          picked = null;
+        }
         if (guards.length > 0 && (!picked || !E.unitHasKeyword(G, picked, 'guard', chosen?.laneIdx ?? -1))) {
           picked = guards[0];
           out.units.push({ unit: picked, laneIdx: picked._laneIdx, side: enemySide });
         } else if (picked) {
           out.units.push({ unit: picked, laneIdx: chosen.laneIdx, side: enemySide });
-        } else if (enemies.length > 0) {
-          const best = sortByAtk(enemies, false)[0];
+        } else if (targetableEnemies.length > 0) {
+          const best = sortByAtk(targetableEnemies, false)[0];
           out.units.push({ unit: best, laneIdx: best._laneIdx, side: enemySide });
         }
         break;
       }
       case 'weakest_enemy':
-        if (enemies.length) {
-          const w = sortByAtk(enemies, true)[0];
+        if (targetableEnemies.length) {
+          const w = sortByAtk(targetableEnemies, true)[0];
           out.units.push({ unit: w, laneIdx: w._laneIdx, side: enemySide });
         }
         break;
       case 'strongest_enemy':
-        if (enemies.length) {
-          const s = sortByAtk(enemies, false)[0];
+        if (targetableEnemies.length) {
+          const s = sortByAtk(targetableEnemies, false)[0];
           out.units.push({ unit: s, laneIdx: s._laneIdx, side: enemySide });
         }
         break;
@@ -113,14 +119,17 @@
         }
         break;
       case 'all_enemies':
-        enemies.forEach(u => out.units.push({ unit: u, laneIdx: u._laneIdx, side: enemySide }));
+        allEnemies.forEach(u => out.units.push({ unit: u, laneIdx: u._laneIdx, side: enemySide }));
         break;
       case 'chosen_ally': {
-        let aPick = (chosen && typeof chosen.laneIdx === 'number') ? G.lanes[chosen.laneIdx]?.units[side] : null;
+        const aPick = (chosen && typeof chosen.laneIdx === 'number') ? G.lanes[chosen.laneIdx]?.units[side] : null;
         if (aPick) out.units.push({ unit: aPick, laneIdx: chosen.laneIdx, side });
-        else if (ctx.sourceUnit && block.action !== 'devour' && laneIdx >= 0) out.units.push({ unit: ctx.sourceUnit, laneIdx, side });
-        else {
-          const pool = block.action === 'devour' ? allies.filter(u => u.uid !== ctx.sourceUnit?.uid) : allies;
+        else if (ctx.sourceUnit && !['devour', 'swap_lanes'].includes(block.action) && laneIdx >= 0) {
+          out.units.push({ unit: ctx.sourceUnit, laneIdx, side });
+        } else {
+          const pool = ['devour', 'swap_lanes'].includes(block.action)
+            ? allies.filter(u => u.uid !== ctx.sourceUnit?.uid)
+            : allies;
           if (pool.length) out.units.push({ unit: pool[0], laneIdx: pool[0]._laneIdx, side });
         }
         break;
@@ -142,15 +151,9 @@
           });
         }
         break;
-      case 'enemy_nexus':
-        out.nexusSides.push(enemySide);
-        break;
-      case 'ally_nexus':
-        out.nexusSides.push(side);
-        break;
-      case 'player_hand':
-        out.handSide = side;
-        break;
+      case 'enemy_nexus': out.nexusSides.push(enemySide); break;
+      case 'ally_nexus':  out.nexusSides.push(side); break;
+      case 'player_hand': out.handSide = side; break;
     }
     return out;
   }
@@ -158,10 +161,17 @@
   function passSpellshieldCheck(G, ctx, block, targetEntry) {
     const actMeta = window.TCGSchema.byId(window.TCGSchema.LEGO_ACTIONS, block.action);
     const isHostile = targetEntry.side !== ctx.side && actMeta?.aiIntent === 'harm';
-    if (isHostile && targetEntry.unit.spellshield) {
+    if (!isHostile) return true;
+
+    if (targetEntry.unit.reflectShield) {
+      targetEntry.unit.reflectShield = false;
+      E.logEvt(G, `🪞 Reflejo de "${E.getUnitActiveFace(G, targetEntry.unit)?.name}" anuló el efecto y devolvió 2 de daño.`);
+      E.dealDamageToNexus(G, ctx.side, 2, targetEntry.unit);
+      return false;
+    }
+    if (targetEntry.unit.spellshield) {
       targetEntry.unit.spellshield = false;
-      const face = E.getUnitActiveFace(G, targetEntry.unit);
-      E.logEvt(G, `🔮 Escudo de Hechizos de "${face?.name}" anuló el efecto.`);
+      E.logEvt(G, `🔮 Escudo de Hechizos de "${E.getUnitActiveFace(G, targetEntry.unit)?.name}" anuló el efecto.`);
       return false;
     }
     return true;
@@ -169,11 +179,11 @@
 
   function recordAffliction(G, side) {
     G.sides[side].stats.afflictionsDone += 1;
-    E.getSideUnits(G, side).forEach(u => { u.seenStats.afflictionsDone += 1; });
+    E.forEachSideSeenTarget(G, side, seen => { seen.afflictionsDone += 1; });
   }
 
   /* ------------------------------------------------------------------------
-   * 3. DICCIONARIO PLUG & PLAY DE LAS 19 ACCIONES LEGO
+   * 2. DICCIONARIO PLUG & PLAY DE LAS 39 ACCIONES LEGO
    * ------------------------------------------------------------------------ */
   const ACTION_HANDLERS = {
     deal_damage(G, ctx, b, tgts) {
@@ -182,7 +192,7 @@
       const lethal = ctx.sourceUnit ? E.unitHasKeyword(G, ctx.sourceUnit, 'lethal', ctx.laneIdx) : false;
       tgts.units.forEach(t => {
         if (!passSpellshieldCheck(G, ctx, b, t)) return;
-        E.dealDamageToUnit(G, t.unit, t.laneIdx, amt, { piercing: pierce, lethal, attackerUnit: ctx.sourceUnit });
+        E.dealDamageToUnit(G, t.unit, t.laneIdx, amt, { piercing: pierce, lethal, attackerUnit: ctx.sourceUnit, attackerLaneIdx: ctx.laneIdx });
       });
       tgts.nexusSides.forEach(ns => E.dealDamageToNexus(G, ns, amt, ctx.sourceUnit));
     },
@@ -192,18 +202,15 @@
       let totalDrained = 0;
       tgts.units.forEach(t => {
         if (!passSpellshieldCheck(G, ctx, b, t)) return;
-        const res = E.dealDamageToUnit(G, t.unit, t.laneIdx, amt, { attackerUnit: ctx.sourceUnit });
-        totalDrained += res.dealt;
+        totalDrained += E.dealDamageToUnit(G, t.unit, t.laneIdx, amt, { attackerUnit: ctx.sourceUnit, attackerLaneIdx: ctx.laneIdx }).dealt;
       });
-      tgts.nexusSides.forEach(ns => {
-        totalDrained += E.dealDamageToNexus(G, ns, amt, ctx.sourceUnit);
-      });
+      tgts.nexusSides.forEach(ns => { totalDrained += E.dealDamageToNexus(G, ns, amt, ctx.sourceUnit); });
       if (totalDrained > 0) E.healNexus(G, ctx.side, totalDrained);
     },
 
     stun(G, ctx, b, tgts) {
       tgts.units.forEach(t => {
-        if (!passSpellshieldCheck(G, ctx, b, t)) return;
+        if (!passSpellshieldCheck(G, ctx, b, t) || E.isUnitImmovable(G, t.unit, t.laneIdx, true)) return;
         t.unit.stunned = true;
         recordAffliction(G, ctx.side);
         if (G.combat) {
@@ -232,6 +239,7 @@
         t.unit.silencedRound = (b.duration === 'round');
         t.unit.barrier = false;
         t.unit.spellshield = false;
+        t.unit.reflectShield = false;
         t.unit.tempAtk = 0;
         t.unit.tempHp = 0;
         recordAffliction(G, ctx.side);
@@ -241,10 +249,9 @@
 
     push_lane(G, ctx, b, tgts) {
       tgts.units.forEach(t => {
-        if (!passSpellshieldCheck(G, ctx, b, t)) return;
+        if (!passSpellshieldCheck(G, ctx, b, t) || E.isUnitImmovable(G, t.unit, t.laneIdx, true)) return;
         const curLn = G.lanes[t.laneIdx];
         if (!curLn || curLn.units[t.side]?.uid !== t.unit.uid) return;
-
         let destIdx = -1;
         if (b.laneDest === 'water' && !G.lanes[5].units[t.side]) destIdx = 5;
         else if (b.laneDest === 'air' && !G.lanes[0].units[t.side]) destIdx = 0;
@@ -279,7 +286,7 @@
       eater.permAtk += pEff.atk;
       eater.permHp  += pEff.hp;
       eater.stats.devoured += 1;
-      E.killUnitInLane(G, prey.side, prey.laneIdx);
+      E.killUnitInLane(G, prey.side, prey.laneIdx, { forceSacrifice: true });
       E.logEvt(G, `🩸 "${E.getUnitActiveFace(G, eater)?.name}" devoró un aliado (+${pEff.atk}/+${pEff.hp}).`);
     },
 
@@ -287,9 +294,11 @@
       const captor = ctx.sourceUnit || E.getSideUnits(G, ctx.side)[0];
       if (!captor) return;
       tgts.units.forEach(t => {
-        if (t.unit.uid === captor.uid || !passSpellshieldCheck(G, ctx, b, t)) return;
+        if (t.unit.uid === captor.uid) return;
+        if (t.side !== ctx.side && (!passSpellshieldCheck(G, ctx, b, t) || E.isUnitImmovable(G, t.unit, t.laneIdx, true))) return;
         G.lanes[t.laneIdx].units[t.side] = null;
         captor.capturedUnits.push(t.unit);
+        if (t.side !== ctx.side) recordAffliction(G, ctx.side);
         E.logEvt(G, `⛓ "${E.getUnitActiveFace(G, t.unit)?.name}" fue Capturado.`);
       });
     },
@@ -305,11 +314,11 @@
       for (let i = 0; i < amt; i++) {
         const freeLn = G.lanes.find(ln => !ln.units[ctx.side] && E.canCardEnterLane(tplCard, ln, null, G));
         if (!freeLn) break;
-        const inst = E.createUnitInstance(G, ctx.side, tplCard);
+        const inst = E.createUnitInstance(G, ctx.side, tplCard, { levelIdx: ctx.sourceUnit && b.tokenRef === 'self_copy' ? ctx.sourceUnit.levelIdx : 0 });
         E.applyInitialShieldFlags(G, inst);
         freeLn.units[ctx.side] = inst;
         trackUnitSummoned(G, ctx.side, tplCard);
-        E.logEvt(G, `👥 "${tplCard.name}" fue invocado en ${freeLn.label}.`);
+        E.logEvt(G, `👥 "${E.getUnitActiveFace(G, inst)?.name}" fue invocado en ${freeLn.label}.`);
       }
     },
 
@@ -317,11 +326,10 @@
       const a = Number(b.atkMod ?? 1), h = Number(b.hpMod ?? 1);
       const roundOnly = b.duration === 'round';
       tgts.units.forEach(t => {
-        if (a < 0 || h < 0) { if (!passSpellshieldCheck(G, ctx, b, t)) return; }
+        if ((a < 0 || h < 0) && !passSpellshieldCheck(G, ctx, b, t)) return;
         if (roundOnly) { t.unit.tempAtk += a; t.unit.tempHp += h; }
         else { t.unit.permAtk += a; t.unit.permHp += h; }
-        const eff = E.getUnitEffective(G, t.unit, t.laneIdx);
-        if (eff.hp <= 0) E.killUnitInLane(G, t.side, t.laneIdx);
+        if (E.getUnitEffective(G, t.unit, t.laneIdx).hp <= 0) E.killUnitInLane(G, t.side, t.laneIdx);
       });
     },
 
@@ -331,8 +339,10 @@
       tgts.units.forEach(t => {
         if (kwId === 'barrier') { t.unit.barrier = true; return; }
         if (kwId === 'spellshield') { t.unit.spellshield = true; return; }
+        if (kwId === 'reflect') { t.unit.reflectShield = true; return; }
+        if (kwId === 'stealth') t.unit.stealthBroken = false;
         const arr = roundOnly ? t.unit.tempKeywords : t.unit.permKeywords;
-        if (!arr.some(k => k.id === kwId)) arr.push({ id: kwId, value: 1 });
+        if (!arr.some(k => k.id === kwId)) arr.push({ id: kwId, value: Math.max(1, Number(b.amount) || 1) });
       });
     },
 
@@ -342,20 +352,14 @@
         if (t.unit.damage > 0) {
           t.unit.damage = Math.max(0, t.unit.damage - amt);
           G.sides[ctx.side].stats.healedOrDrained += amt;
-          E.getSideUnits(G, ctx.side).forEach(u => { u.seenStats.healedOrDrained += amt; });
+          E.forEachSideSeenTarget(G, ctx.side, seen => { seen.healedOrDrained += amt; });
         }
       });
       tgts.nexusSides.forEach(ns => E.healNexus(G, ns, amt));
     },
 
-    draw_cards(G, ctx, b) {
-      E.drawCards(G, ctx.side, Math.max(1, Number(b.amount) || 1));
-    },
-
-    gain_spell_mana(G, ctx, b) {
-      const S = G.sides[ctx.side];
-      S.spellMana = Math.min(3, S.spellMana + Math.max(1, Number(b.amount) || 1));
-    },
+    draw_cards(G, ctx, b)      { E.drawCards(G, ctx.side, Math.max(1, Number(b.amount) || 1)); },
+    gain_spell_mana(G, ctx, b) { G.sides[ctx.side].spellMana = Math.min(3, G.sides[ctx.side].spellMana + Math.max(1, Number(b.amount) || 1)); },
 
     discover(G, ctx, b) {
       const S = G.sides[ctx.side];
@@ -366,12 +370,11 @@
       );
       if (!pool.length) return;
       const opts = E.shuffle(pool).slice(0, 3).map(c => c.id);
-
       if (ctx.side === 'player') {
         G.pendingDiscover = { side: 'player', options: opts, resumePhase: G.phase, resumePriority: G.priority };
         G.phase = 'discover';
       } else {
-        S.hand.push({ uid: E.uid('dsc'), cardId: opts[0], costMod: 0, zeroCost: false });
+        S.hand.push({ uid: E.uid('dsc'), cardId: opts[0], levelIdx: 0, costMod: 0, zeroCost: false });
       }
     },
 
@@ -387,17 +390,16 @@
       const card = G.cardMap.get(entry.cardId);
       const freeLn = G.lanes.find(ln => !ln.units[ctx.side] && E.canCardEnterLane(card, ln, null, G));
       if (!freeLn) return;
-      const inst = E.createUnitInstance(G, ctx.side, card);
+      const inst = E.createUnitInstance(G, ctx.side, card, { levelIdx: entry.levelIdx || 0 });
       E.applyInitialShieldFlags(G, inst);
       freeLn.units[ctx.side] = inst;
       trackUnitSummoned(G, ctx.side, card);
-      E.logEvt(G, `⚰ "${card.name}" revivió desde el Cementerio en ${freeLn.label}.`);
+      E.logEvt(G, `⚰ "${E.getUnitActiveFace(G, inst)?.name}" revivió en ${freeLn.label}.`);
     },
 
     reduce_cost(G, ctx, b) {
       const amt = Math.max(1, Number(b.amount) || 1);
-      const S = G.sides[ctx.side];
-      const targetHand = S.hand.find(h => (G.cardMap.get(h.cardId)?.cost ?? 0) + (h.costMod || 0) > 0);
+      const targetHand = G.sides[ctx.side].hand.find(h => (G.cardMap.get(h.cardId)?.cost ?? 0) + (h.costMod || 0) > 0);
       if (targetHand) targetHand.costMod = (targetHand.costMod || 0) - amt;
     },
 
@@ -410,16 +412,400 @@
         G.lanes[lIdx].terrain = null;
         E.logEvt(G, `🔨 Terreno rival destruido en ${G.lanes[lIdx].label}.`);
       }
+    },
+
+    /* --- 20 NUEVAS ACCIONES LEGO --- */
+    bounce_hand(G, ctx, b, tgts) {
+      tgts.units.forEach(t => {
+        if (t.side !== ctx.side && (!passSpellshieldCheck(G, ctx, b, t) || E.isUnitImmovable(G, t.unit, t.laneIdx, true))) return;
+        const ln = G.lanes[t.laneIdx];
+        if (!ln || ln.units[t.side]?.uid !== t.unit.uid) return;
+
+        const uName = E.getUnitActiveFace(G, t.unit)?.name || 'Unidad';
+        ln.units[t.side] = null;
+
+        if (t.unit.equipment) {
+          const eqOwner = G.sides[t.side];
+          if (eqOwner.hand.length < 10) {
+            eqOwner.hand.push({ uid: E.uid('eqb'), cardId: t.unit.equipment.cardId, levelIdx: t.unit.equipment.levelIdx || 0, costMod: 0, zeroCost: false });
+          }
+          t.unit.equipment = null;
+        }
+        if (t.unit.capturedUnits?.length) {
+          t.unit.capturedUnits.forEach(cap => {
+            cap.damage = 0;
+            const freeLn = G.lanes.find(l => !l.units[cap.owner] && E.canCardEnterLane(G.cardMap.get(cap.baseCardId), l, null, G));
+            if (freeLn) freeLn.units[cap.owner] = cap;
+          });
+          t.unit.capturedUnits = [];
+        }
+        if (t.unit.pilot) {
+          ln.units[t.side] = t.unit.pilot;
+          t.unit.pilot = null;
+        }
+        if (G.combat) {
+          G.combat.pairs.forEach(p => {
+            if (t.side === G.combat.defenderSide && p.blockerLane === t.laneIdx) p.blockerLane = null;
+          });
+        }
+
+        const realOwner = t.unit.returnControlSide || t.unit.owner;
+        const OS = G.sides[realOwner];
+        const baseC = G.cardMap.get(t.unit.baseCardId);
+        if (t.unit.isCommander && OS?.commandZone) {
+          OS.commandZone.inZone = true;
+          OS.commandZone.savedLevelIdx = t.unit.levelIdx;
+        } else if (baseC?.type !== 'token' && OS && OS.hand.length < 10) {
+          OS.hand.push({ uid: E.uid('bnc'), cardId: t.unit.baseCardId, levelIdx: t.unit.levelIdx || 0, costMod: 0, zeroCost: false });
+        }
+        if (t.side !== ctx.side) recordAffliction(G, ctx.side);
+        E.logEvt(G, `↩ "${uName}" regresó a la mano.`);
+      });
+    },
+
+    swap_lanes(G, ctx, b, tgts) {
+      const allies = E.getSideUnits(G, ctx.side);
+      const uA = ctx.sourceUnit || tgts.units.find(x => x.side === ctx.side)?.unit || allies[0];
+      if (!uA) return;
+      const lnA = G.lanes.findIndex(l => l.units[ctx.side]?.uid === uA.uid);
+      if (lnA < 0) return;
+
+      const second = tgts.units.find(x => x.side === ctx.side && x.unit.uid !== uA.uid)
+        || allies.filter(x => x.uid !== uA.uid).map(x => ({ unit: x, laneIdx: x._laneIdx }))[0];
+
+      if (second && second.laneIdx !== lnA) {
+        const lnB = second.laneIdx;
+        G.lanes[lnA].units[ctx.side] = second.unit;
+        G.lanes[lnB].units[ctx.side] = uA;
+        E.logEvt(G, `⇄ "${E.getUnitActiveFace(G, uA)?.name}" intercambió carril con "${E.getUnitActiveFace(G, second.unit)?.name}".`);
+      } else {
+        const cA = G.cardMap.get(uA.baseCardId);
+        const freeLn = G.lanes.find(l => l.index !== lnA && !l.units[ctx.side] && E.canCardEnterLane(cA, l, null, G));
+        if (freeLn) {
+          G.lanes[lnA].units[ctx.side] = null;
+          freeLn.units[ctx.side] = uA;
+          E.logEvt(G, `⇄ "${E.getUnitActiveFace(G, uA)?.name}" se movió a ${freeLn.label}.`);
+        }
+      }
+    },
+
+    swap_stats(G, ctx, b, tgts) {
+      tgts.units.forEach(t => {
+        if (t.side !== ctx.side && !passSpellshieldCheck(G, ctx, b, t)) return;
+        const eff = E.getUnitEffective(G, t.unit, t.laneIdx);
+        const newAtk = eff.hp, newHp = eff.atk;
+        t.unit.damage = 0;
+        if (b.duration === 'round') {
+          t.unit.tempAtk = 0; t.unit.tempHp = 0;
+          t.unit.fixedStatsRound = { atk: newAtk, maxHp: newHp };
+        } else {
+          t.unit.permAtk = 0; t.unit.permHp = 0; t.unit.tempAtk = 0; t.unit.tempHp = 0;
+          t.unit.fixedStatsPerm = { atk: newAtk, hp: newHp };
+        }
+        E.logEvt(G, `🔄 Stats invertidas en "${eff.face.name}" (${newAtk}/${newHp}).`);
+        if (newHp <= 0) E.killUnitInLane(G, t.side, t.laneIdx);
+      });
+    },
+
+    set_stats(G, ctx, b, tgts) {
+      const newAtk = Math.max(0, Number(b.atkMod ?? 1));
+      const newHp  = Math.max(1, Number(b.hpMod ?? 1));
+      tgts.units.forEach(t => {
+        if (t.side !== ctx.side && !passSpellshieldCheck(G, ctx, b, t)) return;
+        t.unit.damage = 0;
+        if (b.duration === 'round') {
+          t.unit.tempAtk = 0; t.unit.tempHp = 0;
+          t.unit.fixedStatsRound = { atk: newAtk, maxHp: newHp };
+        } else {
+          t.unit.permAtk = 0; t.unit.permHp = 0; t.unit.tempAtk = 0; t.unit.tempHp = 0;
+          t.unit.fixedStatsPerm = { atk: newAtk, hp: newHp };
+        }
+        if (t.side !== ctx.side) recordAffliction(G, ctx.side);
+        E.logEvt(G, `⚖ Estadísticas de "${E.getUnitActiveFace(G, t.unit)?.name}" fijadas en ${newAtk}/${newHp}.`);
+      });
+    },
+
+    freeze_atk(G, ctx, b, tgts) {
+      tgts.units.forEach(t => {
+        if (t.side !== ctx.side && !passSpellshieldCheck(G, ctx, b, t)) return;
+        t.unit.frozen = true;
+        if (t.side !== ctx.side) recordAffliction(G, ctx.side);
+        E.logEvt(G, `❄ "${E.getUnitActiveFace(G, t.unit)?.name}" fue Congelado (0 ATK esta ronda).`);
+      });
+    },
+
+    ranged_strike(G, ctx, b, tgts) {
+      const striker = ctx.sourceUnit || E.getSideUnits(G, ctx.side).sort((a, z) =>
+        E.getUnitEffective(G, z, z._laneIdx).atk - E.getUnitEffective(G, a, a._laneIdx).atk
+      )[0];
+      if (!striker) return;
+      const sLane = G.lanes.findIndex(l => l.units[striker.owner]?.uid === striker.uid);
+      if (sLane < 0) return;
+      const effS = E.getUnitEffective(G, striker, sLane);
+      if (effS.atk <= 0) return;
+
+      striker.stealthBroken = true;
+      tgts.units.forEach(t => {
+        if (t.side !== ctx.side && !passSpellshieldCheck(G, ctx, b, t)) return;
+        const res = E.dealDamageToUnit(G, t.unit, t.laneIdx, effS.atk, {
+          piercing: effS.kwMap.has('piercing'), lethal: effS.kwMap.has('lethal'),
+          attackerUnit: striker, attackerLaneIdx: sLane, isStrike: true
+        });
+        striker.stats.strikes += 1;
+        fireUnitTrigger(G, striker, sLane, 'on_strike');
+        if (res.killed) fireUnitTrigger(G, striker, sLane, 'on_kill');
+      });
+      tgts.nexusSides.forEach(ns => {
+        E.dealDamageToNexus(G, ns, effS.atk, striker);
+        striker.stats.strikes += 1;
+        striker.stats.nexusStrikes += 1;
+        fireUnitTrigger(G, striker, sLane, 'on_strike');
+        fireUnitTrigger(G, striker, sLane, 'on_nexus_hit');
+      });
+      if (G.lanes[sLane]?.units[striker.owner]?.uid === striker.uid && E.unitHasKeyword(G, striker, 'ephemeral', sLane)) {
+        E.killUnitInLane(G, striker.owner, sLane);
+      }
+    },
+
+    execute_unit(G, ctx, b, tgts) {
+      tgts.units.forEach(t => {
+        if (t.side !== ctx.side && !passSpellshieldCheck(G, ctx, b, t)) return;
+        const killed = E.killUnitInLane(G, t.side, t.laneIdx);
+        if (killed && ctx.sourceUnit && t.side !== ctx.side) ctx.sourceUnit.stats.kills += 1;
+      });
+    },
+
+    counter_stack(G, ctx) {
+      for (let i = G.stack.length - 1; i >= 0; i--) {
+        if (G.stack[i].side !== ctx.side) {
+          const [removed] = G.stack.splice(i, 1);
+          finalizeSpellGraveyard(G, removed.side, removed.card);
+          E.logEvt(G, `🚫 Hechizo "${removed.card.name}" anulado en la Pila.`);
+          return;
+        }
+      }
+    },
+
+    purify(G, ctx, b, tgts) {
+      tgts.units.forEach(t => {
+        t.unit.stunned = false;
+        t.unit.frozen = false;
+        t.unit.burnStacks = 0;
+        t.unit.silenced = false;
+        t.unit.silencedRound = false;
+        t.unit.armorBroken = 0;
+        if (t.unit.permAtk < 0) t.unit.permAtk = 0;
+        if (t.unit.tempAtk < 0) t.unit.tempAtk = 0;
+        if (t.unit.tempHp < 0)  t.unit.tempHp = 0;
+        E.logEvt(G, `✨ "${E.getUnitActiveFace(G, t.unit)?.name}" fue Purificado.`);
+      });
+    },
+
+    rally(G, ctx) {
+      G.attackToken = ctx.side;
+      G.attackUsedThisRound = false;
+      G.lanes.forEach(ln => { if (ln.units[ctx.side]) ln.units[ctx.side].exhausted = false; });
+      E.logEvt(G, `⚔ ¡Preparar Ataque! ${ctx.side === 'player' ? 'Obtienes' : 'La IA obtiene'} la Ficha de Ataque.`);
+    },
+
+    shift_level(G, ctx, b, tgts) {
+      const steps = Math.max(1, Number(b.amount) || 1);
+      tgts.units.forEach(t => {
+        if (t.side === ctx.side) {
+          for (let i = 0; i < steps; i++) E.levelUpUnit(G, t.unit, t.laneIdx);
+          if (t.unit.equipment) { for (let i = 0; i < steps; i++) E.levelUpEquipment(G, t.unit, t.laneIdx); }
+        } else {
+          if (!passSpellshieldCheck(G, ctx, b, t)) return;
+          if (t.unit.levelIdx > 0) {
+            t.unit.levelIdx = Math.max(0, t.unit.levelIdx - steps);
+            if (t.unit.isCommander && G.sides[t.side]?.commandZone) G.sides[t.side].commandZone.savedLevelIdx = t.unit.levelIdx;
+            recordAffliction(G, ctx.side);
+            E.logEvt(G, `▼ "${E.getUnitActiveFace(G, t.unit)?.name}" bajó a Nivel ${t.unit.levelIdx + 1}.`);
+          }
+        }
+      });
+    },
+
+    steal_equip(G, ctx, b, tgts) {
+      const victim = tgts.units.find(t => t.unit.equipment) ||
+        E.getSideUnits(G, E.opp(ctx.side)).filter(u => u.equipment).map(u => ({ unit: u, laneIdx: u._laneIdx, side: E.opp(ctx.side) }))[0];
+      if (!victim || !victim.unit.equipment) return;
+      if (victim.side !== ctx.side && !passSpellshieldCheck(G, ctx, b, victim)) return;
+
+      const stolen = victim.unit.equipment;
+      victim.unit.equipment = null;
+
+      const receiver = (ctx.sourceUnit && G.lanes[ctx.laneIdx]?.units[ctx.side]?.uid === ctx.sourceUnit.uid)
+        ? ctx.sourceUnit
+        : E.getSideUnits(G, ctx.side).find(u => !u.equipment && u.uid !== victim.unit.uid);
+
+      if (receiver) {
+        if (receiver.equipment && G.sides[ctx.side].hand.length < 10) {
+          G.sides[ctx.side].hand.push({ uid: E.uid('eqsw'), cardId: receiver.equipment.cardId, levelIdx: receiver.equipment.levelIdx || 0, costMod: 0, zeroCost: false });
+        }
+        receiver.equipment = E.createEquipmentInstance(stolen.cardId, stolen.levelIdx || 0, receiver);
+        E.logEvt(G, `🗡 Equipamiento transferido a "${E.getUnitActiveFace(G, receiver)?.name}".`);
+      } else if (G.sides[ctx.side].hand.length < 10) {
+        G.sides[ctx.side].hand.push({ uid: E.uid('eqst'), cardId: stolen.cardId, levelIdx: stolen.levelIdx || 0, costMod: 0, zeroCost: false });
+        E.logEvt(G, `🗡 Equipamiento robado a la mano.`);
+      }
+    },
+
+    mind_control(G, ctx, b, tgts) {
+      tgts.units.forEach(t => {
+        if (t.side === ctx.side || !passSpellshieldCheck(G, ctx, b, t) || E.isUnitImmovable(G, t.unit, t.laneIdx, true)) return;
+        const baseCard = G.cardMap.get(t.unit.baseCardId);
+        const sameLn = G.lanes[t.laneIdx];
+        const destLn = (!sameLn.units[ctx.side] && E.canCardEnterLane(baseCard, sameLn, null, G))
+          ? sameLn
+          : G.lanes.find(ln => !ln.units[ctx.side] && E.canCardEnterLane(baseCard, ln, null, G));
+        if (!destLn) return;
+
+        G.lanes[t.laneIdx].units[t.side] = null;
+        t.unit.owner = ctx.side;
+        t.unit.exhausted = false;
+        if (b.duration === 'round') t.unit.returnControlSide = t.side;
+        destLn.units[ctx.side] = t.unit;
+        recordAffliction(G, ctx.side);
+        E.logEvt(G, `👁 Control Mental: "${E.getUnitActiveFace(G, t.unit)?.name}" cambió de bando.`);
+      });
+    },
+
+    transform_unit(G, ctx, b, tgts) {
+      const baseId = (b.tokenRef && b.tokenRef !== 'self_copy' && G.cardMap.has(b.tokenRef))
+        ? b.tokenRef
+        : (ctx.sourceUnit?.baseCardId || Array.from(G.cardMap.values()).find(c => c.type === 'token' || c.type === 'unit')?.id);
+      const tplCard = baseId ? G.cardMap.get(baseId) : null;
+      if (!tplCard) return;
+
+      tgts.units.forEach(t => {
+        if (t.side !== ctx.side && !passSpellshieldCheck(G, ctx, b, t)) return;
+        if (t.unit.isCommander && G.sides[t.side]?.commandZone) {
+          G.sides[t.side].commandZone.inZone = true;
+          G.sides[t.side].commandZone.savedLevelIdx = t.unit.levelIdx;
+        }
+        const newInst = E.createUnitInstance(G, t.side, tplCard, { levelIdx: 0 });
+        E.applyInitialShieldFlags(G, newInst);
+        G.lanes[t.laneIdx].units[t.side] = newInst;
+        if (t.side !== ctx.side) recordAffliction(G, ctx.side);
+        E.logEvt(G, `🧬 Transformado en "${tplCard.name}" en ${G.lanes[t.laneIdx].label}.`);
+      });
+    },
+
+    copy_keywords(G, ctx, b, tgts) {
+      const receiver = ctx.sourceUnit || E.getSideUnits(G, ctx.side)[0];
+      if (!receiver) return;
+      const donor = tgts.units.find(t => t.unit.uid !== receiver.uid) || tgts.units[0];
+      if (!donor) return;
+
+      const dEff = E.getUnitEffective(G, donor.unit, donor.laneIdx);
+      const destArr = b.duration === 'round' ? receiver.tempKeywords : receiver.permKeywords;
+      dEff.keywords.forEach(kw => {
+        if (kw.id === 'barrier') { receiver.barrier = true; return; }
+        if (kw.id === 'spellshield') { receiver.spellshield = true; return; }
+        if (kw.id === 'reflect') { receiver.reflectShield = true; return; }
+        const ex = destArr.find(x => x.id === kw.id);
+        if (ex) ex.value = Math.max(ex.value || 1, kw.value || 1);
+        else destArr.push({ id: kw.id, value: kw.value || 1 });
+      });
+      if (donor.unit.barrier) receiver.barrier = true;
+      if (donor.unit.spellshield) receiver.spellshield = true;
+      if (donor.unit.reflectShield) receiver.reflectShield = true;
+      E.logEvt(G, `🧬 "${E.getUnitActiveFace(G, receiver)?.name}" absorbió las Palabras Clave de "${dEff.face.name}".`);
+    },
+
+    tutor_draw(G, ctx, b) {
+      const S = G.sides[ctx.side];
+      const idx = S.deck.findIndex(entry => {
+        const c = G.cardMap.get(entry.cardId);
+        return b.poolFilter === 'any' || !b.poolFilter || E.matchesTagFilter(c, b.poolFilter);
+      });
+      if (idx === -1) return;
+      const [picked] = S.deck.splice(idx, 1);
+      if (S.hand.length < 10) {
+        S.hand.push(picked);
+        E.logEvt(G, `🔎 Tutor: "${G.cardMap.get(picked.cardId)?.name}" buscada del mazo.`);
+      }
+    },
+
+    steal_copy(G, ctx, b) {
+      const amt = Math.max(1, Number(b.amount) || 1);
+      const S = G.sides[ctx.side];
+      const ES = G.sides[E.opp(ctx.side)];
+      const pool = [...ES.hand, ...ES.deck];
+      if (!pool.length) return;
+      for (let i = 0; i < amt && S.hand.length < 10; i++) {
+        const src = pool[Math.floor(Math.random() * pool.length)];
+        S.hand.push({ uid: E.uid('cp'), cardId: src.cardId, levelIdx: 0, costMod: 0, zeroCost: false });
+      }
+      E.logEvt(G, `🃏 Copiada(s) ${amt} carta(s) del repertorio rival.`);
+    },
+
+    discard_hand(G, ctx, b) {
+      const amt = Math.max(1, Number(b.amount) || 1);
+      const isSelf = ['player_hand', 'ally_nexus', 'self', 'chosen_ally', 'all_allies'].includes(b.target);
+      const targetSide = isSelf ? ctx.side : E.opp(ctx.side);
+      const TS = G.sides[targetSide];
+      let count = 0;
+      for (let i = 0; i < amt && TS.hand.length > 0; i++) {
+        const rIdx = isSelf ? 0 : Math.floor(Math.random() * TS.hand.length);
+        const [disc] = TS.hand.splice(rIdx, 1);
+        const dc = G.cardMap.get(disc.cardId);
+        if (dc && dc.type !== 'emergency') {
+          TS.graveyard.unshift({ uid: disc.uid, cardId: disc.cardId, levelIdx: disc.levelIdx || 0, name: dc.name });
+        }
+        count++;
+      }
+      if (count > 0) {
+        if (!isSelf) recordAffliction(G, ctx.side);
+        E.logEvt(G, `🗑 ${targetSide === 'player' ? 'Descartaste' : 'La IA descartó'} ${count} carta(s).`);
+      }
+    },
+
+    ramp_mana(G, ctx, b) {
+      const amt = Math.max(1, Number(b.amount) || 1);
+      const S = G.sides[ctx.side];
+      S.maxMana = Math.min(10, S.maxMana + amt);
+      S.mana    = Math.min(10, S.mana + amt);
+      E.logEvt(G, `💎 +${amt} gema(s) de Maná máximo (${S.mana}/${S.maxMana}).`);
+    },
+
+    mod_shield(G, ctx, b) {
+      const amt = Math.max(1, Number(b.amount) || 1);
+      const isEnemy = ['enemy_nexus', 'chosen_enemy', 'all_enemies', 'front_enemy', 'strongest_enemy', 'weakest_enemy'].includes(b.target);
+      if (isEnemy) {
+        const ES = G.sides[E.opp(ctx.side)];
+        ES.shieldCharge = Math.max(0, ES.shieldCharge - amt);
+        recordAffliction(G, ctx.side);
+        E.logEvt(G, `🛡 Escudo rival drenado en -${amt} segmento(s).`);
+      } else {
+        const AS = G.sides[ctx.side];
+        if (AS.shieldsLeft > 0) {
+          AS.shieldCharge += amt;
+          if (AS.shieldCharge >= 8) {
+            AS.shieldCharge = 0;
+            AS.shieldsLeft -= 1;
+            G.globalStats.shieldsBroken += 1;
+            ['player', 'ai'].forEach(sd => E.forEachSideSeenTarget(G, sd, seen => { seen.shieldsBroken += 1; }));
+            if (AS.emergencyPool.length > 0 && AS.hand.length < 10) {
+              const idx = Math.floor(Math.random() * AS.emergencyPool.length);
+              const [emergId] = AS.emergencyPool.splice(idx, 1);
+              AS.hand.push({ uid: E.uid('emg'), cardId: emergId, levelIdx: 0, costMod: 0, zeroCost: true });
+            }
+            E.logEvt(G, `🛡 ¡Escudo cargado al máximo! Técnica de Emergencia obtenida.`);
+          } else {
+            E.logEvt(G, `🛡 +${amt} segmento(s) al Medidor de Súper-Bloqueo (${AS.shieldCharge}/8).`);
+          }
+        }
+      }
     }
   };
 
   function executeSingleBlock(G, ctx, block) {
-    if (G.winner || !block) return;
-    if (!checkLegoCondition(G, ctx, block)) return;
+    if (G.winner || !block || !checkLegoCondition(G, ctx, block)) return;
     const handler = ACTION_HANDLERS[block.action];
     if (!handler) return;
-    const tgts = resolveTargets(G, ctx, block);
-    handler(G, ctx, block, tgts);
+    handler(G, ctx, block, resolveTargets(G, ctx, block));
     E.checkAllLevelUps(G);
   }
 
@@ -427,35 +813,26 @@
     if (G.winner || !unit || unit.silenced) return;
     const eff = E.getUnitEffective(G, unit, laneIdx);
     eff.blocks.filter(b => b.trigger === triggerId).forEach(b => {
-      executeSingleBlock(G, {
-        side: unit.owner,
-        sourceCard: eff.baseCard,
-        sourceUnit: unit,
-        laneIdx,
-        targetSpec
-      }, b);
+      executeSingleBlock(G, { side: unit.owner, sourceCard: eff.baseCard, sourceUnit: unit, laneIdx, targetSpec }, b);
     });
-    // Si tiene aura_board, al entrar o iniciar ronda aplica su beneficio esta ronda
     if (triggerId === 'on_play' || triggerId === 'round_start') {
       eff.blocks.filter(b => b.trigger === 'aura_board').forEach(b => {
-        executeSingleBlock(G, {
-          side: unit.owner, sourceCard: eff.baseCard, sourceUnit: unit, laneIdx, targetSpec
-        }, Object.assign({}, b, { duration: 'round' }));
+        executeSingleBlock(G, { side: unit.owner, sourceCard: eff.baseCard, sourceUnit: unit, laneIdx, targetSpec }, Object.assign({}, b, { duration: 'round' }));
       });
     }
   }
 
   /* ------------------------------------------------------------------------
-   * 4. JUGAR CARTAS, PILOTAR, COMMANDER, PILA CENTRAL Y HOOKS DE RONDA
+   * 3. JUGAR CARTAS, EQUIPOS, TERRENOS, PILA Y DESPERTAR EN MESA
    * ------------------------------------------------------------------------ */
   function trackUnitSummoned(G, side, card) {
     G.sides[side].stats.unitsSummonedTags.push(card);
-    E.getSideUnits(G, side).forEach(u => { u.seenStats.unitsSummoned += 1; });
+    E.forEachSideSeenTarget(G, side, seen => { seen.unitsSummoned += 1; });
   }
 
   function trackSupportCardPlayed(G, side, card) {
     G.sides[side].stats.cardsPlayedTags.push(card);
-    E.getSideUnits(G, side).forEach(u => { u.seenStats.cardsPlayed += 1; });
+    E.forEachSideSeenTarget(G, side, seen => { seen.cardsPlayed += 1; });
   }
 
   function passPriorityAfterMainAction(G, side) {
@@ -472,7 +849,8 @@
 
     const handEntry = S.hand[hIdx];
     const card = E.resolveHandEntryCard(G, side, handEntry);
-    if (!card) return { ok: false };
+    const baseCard = G.cardMap.get(card?.id);
+    if (!card || !baseCard) return { ok: false };
 
     const cost = E.getEffectiveCardCost(G, side, handEntry, card);
     if (!E.canAffordCard(G, side, cost, card.type)) return { ok: false, reason: 'Maná insuficiente.' };
@@ -480,18 +858,14 @@
     const isSpellLike = card.type === 'spell' || card.type === 'emergency';
     const spd = card.type === 'emergency' ? 'burst' : (card.spellSpeed || 'fast');
 
-    // Validar ventana de fase
-    if (!isSpellLike && G.phase !== 'main') {
-      return { ok: false, reason: 'Las unidades, armas y terrenos solo se juegan en fase principal.' };
-    }
+    if (!isSpellLike && G.phase !== 'main') return { ok: false, reason: 'Solo jugable en fase principal.' };
     if (isSpellLike && spd === 'slow' && (G.phase !== 'main' || G.stack.length > 0)) {
-      return { ok: false, reason: 'Los hechizos Lentos solo se lanzan fuera de combate y con la Pila vacía.' };
+      return { ok: false, reason: 'Los hechizos Lentos requieren fase principal y Pila vacía.' };
     }
 
     const lIdx = typeof targetSpec.laneIdx === 'number' ? targetSpec.laneIdx : -1;
     const lane = lIdx >= 0 ? G.lanes[lIdx] : null;
 
-    // 1. UNIDADES, CAMPEONES Y MECHAS (CON SISTEMA PILOTAR)
     if (['unit', 'champion', 'mecha'].includes(card.type)) {
       if (!lane || !E.canCardEnterLane(card, lane, lane.units[side], G)) {
         return { ok: false, reason: 'Carril no válido para esta unidad.' };
@@ -499,26 +873,26 @@
       E.spendMana(G, side, cost, card.type);
       S.hand.splice(hIdx, 1);
 
-      const newUnit = E.createUnitInstance(G, side, card);
+      const newUnit = E.createUnitInstance(G, side, baseCard, { levelIdx: card._levelIndex || handEntry.levelIdx || 0 });
       E.applyInitialShieldFlags(G, newUnit);
       const existing = lane.units[side];
 
       if (existing && card.type === 'mecha') {
         newUnit.pilot = existing;
         lane.units[side] = newUnit;
-        trackUnitSummoned(G, side, card);
+        trackUnitSummoned(G, side, baseCard);
         E.logEvt(G, `🤖 "${card.name}" entró Pilotado por "${E.getUnitActiveFace(G, existing)?.name}" en ${lane.label}.`);
         fireUnitTrigger(G, newUnit, lIdx, 'on_play', targetSpec);
         fireUnitTrigger(G, newUnit, lIdx, 'on_pilot', targetSpec);
       } else if (existing && G.cardMap.get(existing.baseCardId)?.type === 'mecha' && !existing.pilot) {
         existing.pilot = newUnit;
-        trackUnitSummoned(G, side, card);
+        trackUnitSummoned(G, side, baseCard);
         E.logEvt(G, `🧑‍🚀 "${card.name}" entró a la cabina del Mecha en ${lane.label}.`);
         fireUnitTrigger(G, newUnit, lIdx, 'on_play', targetSpec);
         fireUnitTrigger(G, existing, lIdx, 'on_pilot', targetSpec);
       } else {
         lane.units[side] = newUnit;
-        trackUnitSummoned(G, side, card);
+        trackUnitSummoned(G, side, baseCard);
         E.logEvt(G, `▶ "${card.name}" se plantó en ${lane.label}.`);
         fireUnitTrigger(G, newUnit, lIdx, 'on_play', targetSpec);
       }
@@ -528,110 +902,100 @@
       return { ok: true };
     }
 
-    // 2. EQUIPAMIENTOS
     if (card.type === 'equipment') {
       const ally = lane?.units[side];
       if (!ally) return { ok: false, reason: 'Selecciona un aliado en mesa para equipar.' };
       E.spendMana(G, side, cost, card.type);
       S.hand.splice(hIdx, 1);
       if (ally.equipment && S.hand.length < 10) {
-        S.hand.push({ uid: E.uid('eqsw'), cardId: ally.equipment.cardId, costMod: 0, zeroCost: false });
+        S.hand.push({ uid: E.uid('eqsw'), cardId: ally.equipment.cardId, levelIdx: ally.equipment.levelIdx || 0, costMod: 0, zeroCost: false });
       }
-      ally.equipment = { cardId: card.id };
-      if ((card.keywords || []).some(k => k.id === 'barrier')) ally.barrier = true;
-      if ((card.keywords || []).some(k => k.id === 'spellshield')) ally.spellshield = true;
-      trackSupportCardPlayed(G, side, card);
-      E.logEvt(G, `⚔ "${card.name}" equipado a "${E.getUnitActiveFace(G, ally)?.name}".`);
-      (card.blocks || []).filter(b => b.trigger === 'on_play').forEach(b => {
-        executeSingleBlock(G, { side, sourceCard: card, sourceUnit: ally, laneIdx: lIdx, targetSpec }, b);
+      ally.equipment = E.createEquipmentInstance(baseCard.id, card._levelIndex || handEntry.levelIdx || 0, ally);
+      const eqFace = E.getEquipmentActiveFace(G, ally.equipment);
+      if ((eqFace?.keywords || []).some(k => k.id === 'barrier')) ally.barrier = true;
+      if ((eqFace?.keywords || []).some(k => k.id === 'spellshield')) ally.spellshield = true;
+      if ((eqFace?.keywords || []).some(k => k.id === 'reflect')) ally.reflectShield = true;
+      trackSupportCardPlayed(G, side, baseCard);
+      E.logEvt(G, `⚔ "${eqFace?.name || card.name}" equipado a "${E.getUnitActiveFace(G, ally)?.name}".`);
+      (eqFace?.blocks || []).filter(b => b.trigger === 'on_play').forEach(b => {
+        executeSingleBlock(G, { side, sourceCard: baseCard, sourceUnit: ally, laneIdx: lIdx, targetSpec }, b);
       });
       E.checkAllLevelUps(G);
       passPriorityAfterMainAction(G, side);
       return { ok: true };
     }
 
-    // 3. TERRENOS (CARRILES 1 A 4 DE TIERRA)
     if (card.type === 'terrain') {
       if (!lane || lane.kind !== 'land') return { ok: false, reason: 'Los Terrenos solo van en los 4 carriles de Tierra.' };
       E.spendMana(G, side, cost, card.type);
       S.hand.splice(hIdx, 1);
-      lane.terrain = { cardId: card.id, owner: side };
-      trackSupportCardPlayed(G, side, card);
-      E.logEvt(G, `⛰ Terreno "${card.name}" activado en ${lane.label}.`);
-      (card.blocks || []).filter(b => b.trigger === 'on_play').forEach(b => {
-        executeSingleBlock(G, { side, sourceCard: card, sourceUnit: null, laneIdx: lIdx, targetSpec }, b);
+      lane.terrain = E.createTerrainInstance(baseCard.id, side, card._levelIndex || handEntry.levelIdx || 0);
+      const tFace = E.getTerrainActiveFace(G, lane.terrain);
+      trackSupportCardPlayed(G, side, baseCard);
+      E.logEvt(G, `⛰ Terreno "${tFace?.name || card.name}" activado en ${lane.label}.`);
+      (tFace?.blocks || []).filter(b => b.trigger === 'on_play').forEach(b => {
+        executeSingleBlock(G, { side, sourceCard: baseCard, sourceUnit: null, laneIdx: lIdx, targetSpec }, b);
       });
       E.checkAllLevelUps(G);
       passPriorityAfterMainAction(G, side);
       return { ok: true };
     }
 
-    // 4. HECHIZOS Y TÉCNICAS DE EMERGENCIA
     E.spendMana(G, side, cost, card.type);
     S.hand.splice(hIdx, 1);
-    trackSupportCardPlayed(G, side, card);
+    trackSupportCardPlayed(G, side, baseCard);
     E.getSideUnits(G, side).forEach(u => fireUnitTrigger(G, u, u._laneIdx, 'on_spell_cast', targetSpec));
+    const lvTag = (card._totalLevels || 1) > 1 ? ` (Nv.${(card._levelIndex || 0) + 1})` : '';
 
     if (spd === 'burst') {
-      E.logEvt(G, `⚡ Hechizo Ráfaga "${card.name}" resuelto al instante.`);
-      resolveSpellBlocks(G, side, card, targetSpec);
+      E.logEvt(G, `⚡ Ráfaga "${card.name}"${lvTag} resuelta al instante.`);
+      resolveSpellBlocks(G, side, card, baseCard, targetSpec);
       finalizeSpellGraveyard(G, side, card);
-      if (!G.winner && G.phase !== 'discover') {
-        G.consecutivePasses = 0;
-        G.priority = side; // Ráfaga conserva el turno
-      }
+      if (!G.winner && G.phase !== 'discover') { G.consecutivePasses = 0; G.priority = side; }
       return { ok: true };
     }
 
-    // Hechizos Rápidos y Lentos entran a la Pila Central
     if (G.phase !== 'stack_response') {
       G.stackReturnPhase = G.phase;
       G.phase = 'stack_response';
     }
-    G.stack.push({ id: E.uid('stk'), side, card, targetSpec });
+    G.stack.push({ id: E.uid('stk'), side, card, baseCard, targetSpec });
     G.consecutivePasses = 0;
     G.priority = E.opp(side);
-    E.logEvt(G, `🌀 "${card.name}" (${spd === 'slow' ? 'Lento' : 'Rápido'}) entró en la Pila.`);
+    E.logEvt(G, `🌀 "${card.name}"${lvTag} entró en la Pila.`);
     return { ok: true };
   }
 
-  function resolveSpellBlocks(G, side, card, targetSpec) {
+  function resolveSpellBlocks(G, side, spellFace, baseCard, targetSpec) {
     const lIdx = typeof targetSpec?.laneIdx === 'number' ? targetSpec.laneIdx : -1;
-    (card.blocks || []).forEach(b => {
-      executeSingleBlock(G, { side, sourceCard: card, sourceUnit: null, laneIdx: lIdx, targetSpec }, b);
+    (spellFace.blocks || []).forEach(b => {
+      executeSingleBlock(G, { side, sourceCard: baseCard || spellFace, sourceUnit: null, laneIdx: lIdx, targetSpec }, b);
     });
   }
 
   function finalizeSpellGraveyard(G, side, card) {
     const S = G.sides[side];
     if (card._originalChampId) {
-      S.deck = E.shuffle([...S.deck, { uid: E.uid('chb'), cardId: card._originalChampId, costMod: 0, zeroCost: false }]);
+      S.deck = E.shuffle([...S.deck, { uid: E.uid('chb'), cardId: card._originalChampId, levelIdx: 0, costMod: 0, zeroCost: false }]);
     } else if (card.type !== 'emergency') {
-      S.graveyard.unshift({ uid: E.uid('grv'), cardId: card.id, name: card.name });
+      S.graveyard.unshift({ uid: E.uid('grv'), cardId: card.id, levelIdx: card._levelIndex || 0, name: card.name });
     }
   }
 
   function resolveEntireStack(G) {
     while (G.stack.length > 0 && !G.winner) {
-      const item = G.stack.pop(); // LIFO: último en entrar, primero en resolver
+      const item = G.stack.pop();
       E.logEvt(G, `✦ Resolviendo de la Pila: "${item.card.name}".`);
-      resolveSpellBlocks(G, item.side, item.card, item.targetSpec);
+      resolveSpellBlocks(G, item.side, item.card, item.baseCard, item.targetSpec);
       finalizeSpellGraveyard(G, item.side, item.card);
       if (G.phase === 'discover') return;
     }
     if (G.winner) return;
-    if (G.stackReturnPhase === 'combat_resolve') {
-      resolveCombatDamage(G);
-    } else if (G.stackReturnPhase === 'combat_block') {
-      G.phase = 'combat_block';
-      G.priority = G.combat.defenderSide;
-    } else {
-      G.phase = 'main';
-      G.consecutivePasses = 0;
-    }
+    if (G.stackReturnPhase === 'combat_resolve') resolveCombatDamage(G);
+    else if (G.stackReturnPhase === 'combat_block') { G.phase = 'combat_block'; G.priority = G.combat.defenderSide; }
+    else { G.phase = 'main'; G.consecutivePasses = 0; }
   }
 
-  /* Despliegue e interacciones del Commander y habilidades Activas [⚡] */
   function castCommander(G, side, laneIdx, targetSpec = {}) {
     if (G.winner || G.phase !== 'main' || G.priority !== side) return { ok: false };
     const cz = G.sides[side].commandZone;
@@ -699,16 +1063,48 @@
     return { ok: true };
   }
 
-  function awakenChampionMana(G, side, laneIdx) {
+  function awakenBoardTarget(G, side, laneIdx, targetKind = 'unit') {
     if (G.winner || G.phase !== 'main' || G.priority !== side) return { ok: false };
-    const u = G.lanes[laneIdx]?.units[side];
+    const ln = G.lanes[laneIdx];
+    if (!ln) return { ok: false };
+
+    if (targetKind === 'equipment') {
+      const u = ln.units[side];
+      const eq = u?.equipment;
+      const eqCard = eq ? G.cardMap.get(eq.cardId) : null;
+      if (!u || !eq || !eqCard || eq.levelIdx >= (eqCard.levels?.length || 1) - 1) return { ok: false };
+      const rule = eqCard.levels[eq.levelIdx]?.levelUpRule;
+      if (!rule || rule.templateId !== 'awaken_mana') return { ok: false };
+      const cost = Math.max(1, Number(rule.goal) || 3);
+      if (!E.canAffordCard(G, side, cost, 'equipment')) return { ok: false };
+      E.spendMana(G, side, cost, 'equipment');
+      E.levelUpEquipment(G, u, laneIdx);
+      passPriorityAfterMainAction(G, side);
+      return { ok: true };
+    }
+
+    if (targetKind === 'terrain') {
+      const tr = ln.terrain;
+      const tCard = tr && tr.owner === side ? G.cardMap.get(tr.cardId) : null;
+      if (!tr || !tCard || tr.levelIdx >= (tCard.levels?.length || 1) - 1) return { ok: false };
+      const rule = tCard.levels[tr.levelIdx]?.levelUpRule;
+      if (!rule || rule.templateId !== 'awaken_mana') return { ok: false };
+      const cost = Math.max(1, Number(rule.goal) || 3);
+      if (!E.canAffordCard(G, side, cost, 'unit')) return { ok: false };
+      E.spendMana(G, side, cost, 'unit');
+      E.levelUpTerrain(G, laneIdx);
+      passPriorityAfterMainAction(G, side);
+      return { ok: true };
+    }
+
+    const u = ln.units[side];
     if (!u || u.silenced) return { ok: false };
     const card = G.cardMap.get(u.baseCardId);
-    const rule = card?.levels?.[u.levelIdx]?.levelUpRule;
+    if (!card || u.levelIdx >= (card.levels?.length || 1) - 1) return { ok: false };
+    const rule = card.levels[u.levelIdx]?.levelUpRule;
     if (!rule || rule.templateId !== 'awaken_mana') return { ok: false };
     const cost = Math.max(1, Number(rule.goal) || 4);
     if (!E.canAffordCard(G, side, cost, 'unit')) return { ok: false };
-
     E.spendMana(G, side, cost, 'unit');
     E.levelUpUnit(G, u, laneIdx);
     passPriorityAfterMainAction(G, side);
@@ -716,33 +1112,46 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 5. MOTOR DE COMBATE 1-4-1 (BLOQUEO LIBRE TERRESTRE, GUARDIA Y GOLPES)
+   * 4. COMBATE 1-4-1 (TEMIBLE, EVASIVO, ALCANCE, TODOTERRENO, EFÍMERO, IMPLACABLE)
    * ------------------------------------------------------------------------ */
   function canUnitBlockPair(G, defenderSide, atkLaneIdx, blockerLaneIdx) {
     const atkLn = G.lanes[atkLaneIdx];
     const blkLn = G.lanes[blockerLaneIdx];
+    const A = atkLn?.units[E.opp(defenderSide)];
     const B = blkLn?.units[defenderSide];
     if (!atkLn || !B || B.stunned) return false;
-    if (atkLn.kind === 'air') return blockerLaneIdx === 0 || E.unitHasKeyword(G, B, 'flying', blockerLaneIdx);
-    if (atkLn.kind === 'water') return blockerLaneIdx === 5 || E.unitHasKeyword(G, B, 'amphibious', blockerLaneIdx);
+
+    const effB = E.getUnitEffective(G, B, blockerLaneIdx);
+    if (A && E.unitHasKeyword(G, A, 'fearsome', atkLaneIdx) && effB.atk <= 2) return false;
+
+    if (atkLn.kind === 'land' && A && E.unitHasKeyword(G, A, 'elusive', atkLaneIdx)) {
+      return blockerLaneIdx === atkLaneIdx;
+    }
+
+    if (effB.kwMap.has('all_terrain')) return true;
+
+    if (atkLn.kind === 'air') {
+      return blockerLaneIdx === 0 || effB.kwMap.has('flying') || (blkLn.kind === 'land' && effB.kwMap.has('reach'));
+    }
+    if (atkLn.kind === 'water') {
+      return blockerLaneIdx === 5 || effB.kwMap.has('amphibious') || (blkLn.kind === 'land' && effB.kwMap.has('reach'));
+    }
     return blkLn.kind === 'land';
   }
 
   function declareAttack(G, side, laneIndices) {
-    if (G.winner || G.phase !== 'main' || G.priority !== side) return { ok: false };
-    if (G.attackToken !== side || G.attackUsedThisRound) return { ok: false };
-
+    if (G.winner || G.phase !== 'main' || G.priority !== side || G.attackToken !== side || G.attackUsedThisRound) return { ok: false };
     const validLanes = (laneIndices || []).filter(idx => {
       const u = G.lanes[idx]?.units[side];
       return u && !u.stunned && !u.exhausted && E.getUnitEffective(G, u, idx).atk > 0;
     });
-    if (!validLanes.length) return { ok: false, reason: 'Selecciona al menos 1 unidad lista para atacar.' };
+    if (!validLanes.length) return { ok: false, reason: 'Selecciona al menos 1 atacante válido.' };
 
     G.attackUsedThisRound = true;
     const defSide = E.opp(side);
     const pairs = validLanes.map(idx => ({ atkLane: idx, blockerLane: null }));
 
-    // Auto-asignar defensores con Guardia en Tierra frente a los atacantes terrestres más fuertes
+    // Auto-asignar Guardia respetando Temible y Evasivo
     const landGuards = [1, 2, 3, 4].filter(i => {
       const dU = G.lanes[i].units[defSide];
       return dU && !dU.stunned && E.unitHasKeyword(G, dU, 'guard', i);
@@ -751,7 +1160,11 @@
       .filter(p => G.lanes[p.atkLane].kind === 'land')
       .sort((a, b) => E.getUnitEffective(G, G.lanes[b.atkLane].units[side], b.atkLane).atk -
                       E.getUnitEffective(G, G.lanes[a.atkLane].units[side], a.atkLane).atk);
-    landGuards.forEach((gLn, i) => { if (landPairs[i]) landPairs[i].blockerLane = gLn; });
+
+    landGuards.forEach(gLn => {
+      const matchPair = landPairs.find(p => p.blockerLane === null && canUnitBlockPair(G, defSide, p.atkLane, gLn));
+      if (matchPair) matchPair.blockerLane = gLn;
+    });
 
     G.combat = { attackerSide: side, defenderSide: defSide, pairs };
     E.logEvt(G, `⚔ ${side === 'player' ? 'Declaraste' : 'La IA declaró'} ataque con ${pairs.length} unidad(es).`);
@@ -759,14 +1172,12 @@
     validLanes.forEach(idx => {
       const u = G.lanes[idx].units[side];
       if (!u) return;
+      u.stealthBroken = true;
       u.stats.attacks += 1;
       fireUnitTrigger(G, u, idx, 'on_attack');
     });
     E.checkAllLevelUps(G);
-    if (!G.winner) {
-      G.phase = 'combat_block';
-      G.priority = defSide;
-    }
+    if (!G.winner) { G.phase = 'combat_block'; G.priority = defSide; }
     return { ok: true };
   }
 
@@ -776,8 +1187,6 @@
     if (!pair) return false;
     if (blockerLaneIdx === null) { pair.blockerLane = null; return true; }
     if (!canUnitBlockPair(G, defenderSide, atkLaneIdx, blockerLaneIdx)) return false;
-
-    // Una misma unidad defensora solo bloquea a 1 atacante a la vez
     G.combat.pairs.forEach(p => { if (p.blockerLane === blockerLaneIdx) p.blockerLane = null; });
     pair.blockerLane = blockerLaneIdx;
     return true;
@@ -791,7 +1200,6 @@
         if (bU) fireUnitTrigger(G, bU, p.blockerLane, 'on_block');
       }
     });
-    // Abre ventana de respuesta rápida al atacante antes del impacto
     G.stackReturnPhase = 'combat_resolve';
     G.phase = 'stack_response';
     G.priority = G.combat.attackerSide;
@@ -805,19 +1213,22 @@
     const effT = E.getUnitEffective(G, target, tLane);
     if (effS.atk <= 0) return;
 
-    const pierce = effS.kwMap.has('piercing');
-    const lethal = effS.kwMap.has('lethal');
-    const overw  = allowOverwhelm && effS.kwMap.has('overwhelm');
+    striker.stealthBroken = true;
     const hpBefore = effT.hp;
-
-    const res = E.dealDamageToUnit(G, target, tLane, effS.atk, { piercing: pierce, lethal, attackerUnit: striker });
+    const res = E.dealDamageToUnit(G, target, tLane, effS.atk, {
+      piercing: effS.kwMap.has('piercing'), lethal: effS.kwMap.has('lethal'),
+      attackerUnit: striker, attackerLaneIdx: sLane, isCombatStrike: true
+    });
     striker.stats.strikes += 1;
-    fireUnitTrigger(G, striker, sLane, 'on_strike');
-    if (res.killed) fireUnitTrigger(G, striker, sLane, 'on_kill');
-
-    if (overw && effS.atk > hpBefore) {
-      const excess = effS.atk - hpBefore;
-      E.dealDamageToNexus(G, target.owner, excess, striker);
+    if (G.lanes[sLane]?.units[striker.owner]?.uid === striker.uid) {
+      fireUnitTrigger(G, striker, sLane, 'on_strike');
+      if (res.killed) fireUnitTrigger(G, striker, sLane, 'on_kill');
+    }
+    if (allowOverwhelm && effS.kwMap.has('overwhelm') && effS.atk > hpBefore) {
+      E.dealDamageToNexus(G, target.owner, effS.atk - hpBefore, striker);
+    }
+    if (G.lanes[sLane]?.units[striker.owner]?.uid === striker.uid && effS.kwMap.has('ephemeral')) {
+      E.killUnitInLane(G, striker.owner, sLane);
     }
   }
 
@@ -827,8 +1238,10 @@
     const hpB_before = effB.hp;
 
     if (effA.atk > 0) {
+      unitA.stealthBroken = true;
       const rA = E.dealDamageToUnit(G, unitB, laneB, effA.atk, {
-        piercing: effA.kwMap.has('piercing'), lethal: effA.kwMap.has('lethal'), attackerUnit: unitA
+        piercing: effA.kwMap.has('piercing'), lethal: effA.kwMap.has('lethal'),
+        attackerUnit: unitA, attackerLaneIdx: laneA, isCombatStrike: true
       });
       unitA.stats.strikes += 1;
       if (G.lanes[laneA]?.units[unitA.owner]?.uid === unitA.uid) {
@@ -841,8 +1254,10 @@
     }
 
     if (effB.atk > 0) {
+      unitB.stealthBroken = true;
       const rB = E.dealDamageToUnit(G, unitA, laneA, effB.atk, {
-        piercing: effB.kwMap.has('piercing'), lethal: effB.kwMap.has('lethal'), attackerUnit: unitB
+        piercing: effB.kwMap.has('piercing'), lethal: effB.kwMap.has('lethal'),
+        attackerUnit: unitB, attackerLaneIdx: laneB, isCombatStrike: true
       });
       unitB.stats.strikes += 1;
       if (G.lanes[laneB]?.units[unitB.owner]?.uid === unitB.uid) {
@@ -850,16 +1265,27 @@
         if (rB.killed) fireUnitTrigger(G, unitB, laneB, 'on_kill');
       }
     }
+
+    if (effA.atk > 0 && G.lanes[laneA]?.units[unitA.owner]?.uid === unitA.uid && effA.kwMap.has('ephemeral')) {
+      E.killUnitInLane(G, unitA.owner, laneA);
+    }
+    if (effB.atk > 0 && G.lanes[laneB]?.units[unitB.owner]?.uid === unitB.uid && effB.kwMap.has('ephemeral')) {
+      E.killUnitInLane(G, unitB.owner, laneB);
+    }
   }
 
   function strikeNexusDirect(G, A, atkLane, defSide) {
     const effA = E.getUnitEffective(G, A, atkLane);
     if (effA.atk <= 0 || G.winner) return;
+    A.stealthBroken = true;
     E.dealDamageToNexus(G, defSide, effA.atk, A);
     A.stats.strikes += 1;
     A.stats.nexusStrikes += 1;
     fireUnitTrigger(G, A, atkLane, 'on_strike');
     fireUnitTrigger(G, A, atkLane, 'on_nexus_hit');
+    if (G.lanes[atkLane]?.units[A.owner]?.uid === A.uid && effA.kwMap.has('ephemeral')) {
+      E.killUnitInLane(G, A.owner, atkLane);
+    }
   }
 
   function resolveCombatDamage(G) {
@@ -882,23 +1308,21 @@
       } else {
         const B = G.lanes[pair.blockerLane]?.units[defenderSide];
         if (!B) {
-          // Bloqueador eliminado por hechizo rápido: solo Arrollar impacta al Nexo
           if (effA.kwMap.has('overwhelm')) strikeNexusDirect(G, A, pair.atkLane, defenderSide);
         } else if (hasQuick || hasDouble) {
           unitStrikeUnit(G, A, pair.atkLane, B, pair.blockerLane, true);
           const bAlive = G.lanes[pair.blockerLane]?.units[defenderSide]?.uid === B.uid;
-          if (bAlive && hasDouble) {
-            mutualUnitClash(G, A, pair.atkLane, B, pair.blockerLane, true);
-          } else if (bAlive) {
-            unitStrikeUnit(G, B, pair.blockerLane, A, pair.atkLane, false);
-          } else if (!bAlive && hasDouble && effA.kwMap.has('overwhelm')) {
-            strikeNexusDirect(G, A, pair.atkLane, defenderSide);
-          }
+          const aAlive = G.lanes[pair.atkLane]?.units[attackerSide]?.uid === A.uid;
+          if (aAlive && bAlive && hasDouble) mutualUnitClash(G, A, pair.atkLane, B, pair.blockerLane, true);
+          else if (aAlive && bAlive) unitStrikeUnit(G, B, pair.blockerLane, A, pair.atkLane, false);
+          else if (aAlive && !bAlive && hasDouble && effA.kwMap.has('overwhelm')) strikeNexusDirect(G, A, pair.atkLane, defenderSide);
         } else {
           mutualUnitClash(G, A, pair.atkLane, B, pair.blockerLane, true);
         }
       }
-      if (G.lanes[pair.atkLane]?.units[attackerSide]?.uid === A.uid) A.exhausted = true;
+      if (G.lanes[pair.atkLane]?.units[attackerSide]?.uid === A.uid && !E.unitHasKeyword(G, A, 'relentless', pair.atkLane)) {
+        A.exhausted = true;
+      }
       E.checkAllLevelUps(G);
     }
 
@@ -911,24 +1335,16 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 6. PASAR TURNO, DISCOVER Y HOOKS DE INICIO / FIN DE RONDA
+   * 5. PASAR TURNO, DISCOVER Y FIN DE RONDA (CON EFÍMERO Y RETORNO MENTAL)
    * ------------------------------------------------------------------------ */
   function passAction(G, side) {
     if (G.winner || G.priority !== side) return false;
     if (G.phase === 'combat_block') return confirmBlocks(G, side);
-
-    if (G.phase === 'stack_response') {
-      resolveEntireStack(G);
-      return true;
-    }
-
+    if (G.phase === 'stack_response') { resolveEntireStack(G); return true; }
     if (G.phase === 'main') {
       G.consecutivePasses += 1;
-      if (G.consecutivePasses >= 2) {
-        endCurrentRound(G);
-      } else {
-        G.priority = E.opp(side);
-      }
+      if (G.consecutivePasses >= 2) endCurrentRound(G);
+      else G.priority = E.opp(side);
       return true;
     }
     return false;
@@ -939,7 +1355,7 @@
     const { side, options, resumePhase, resumePriority } = G.pendingDiscover;
     const chosenId = options.includes(cardId) ? cardId : options[0];
     if (chosenId && G.sides[side].hand.length < 10) {
-      G.sides[side].hand.push({ uid: E.uid('dsc'), cardId: chosenId, costMod: 0, zeroCost: false });
+      G.sides[side].hand.push({ uid: E.uid('dsc'), cardId: chosenId, levelIdx: 0, costMod: 0, zeroCost: false });
       E.logEvt(G, `🔍 Descubriste "${G.cardMap.get(chosenId)?.name}".`);
     }
     G.pendingDiscover = null;
@@ -960,8 +1376,9 @@
       }
       G.lanes.forEach(ln => {
         if (ln.terrain && ln.terrain.owner === sd) {
+          const tFace = E.getTerrainActiveFace(G, ln.terrain);
           const tCard = G.cardMap.get(ln.terrain.cardId);
-          (tCard?.blocks || []).filter(b => b.trigger === 'round_start').forEach(b => {
+          (tFace?.blocks || []).filter(b => b.trigger === 'round_start').forEach(b => {
             executeSingleBlock(G, { side: sd, sourceCard: tCard, sourceUnit: null, laneIdx: ln.index }, b);
           });
         }
@@ -984,8 +1401,9 @@
     ['player', 'ai'].forEach(sd => {
       G.lanes.forEach(ln => {
         if (ln.terrain && ln.terrain.owner === sd) {
+          const tFace = E.getTerrainActiveFace(G, ln.terrain);
           const tCard = G.cardMap.get(ln.terrain.cardId);
-          (tCard?.blocks || []).filter(b => b.trigger === 'round_end' || b.trigger === 'aura_lane').forEach(b => {
+          (tFace?.blocks || []).filter(b => b.trigger === 'round_end' || b.trigger === 'aura_lane').forEach(b => {
             if (b.trigger === 'round_end' || !['buff_stats', 'grant_keyword'].includes(b.action)) {
               executeSingleBlock(G, { side: sd, sourceCard: tCard, sourceUnit: null, laneIdx: ln.index }, b);
             }
@@ -995,7 +1413,6 @@
         if (!u) return;
         fireUnitTrigger(G, u, ln.index, 'round_end');
 
-        // Ticks de Quemadura / Radiación X
         const stillThere = ln.units[sd];
         if (stillThere && stillThere.burnStacks > 0) {
           const dmg = stillThere.burnStacks;
@@ -1003,35 +1420,48 @@
           E.dealDamageToUnit(G, stillThere, ln.index, dmg);
         }
 
-        // Regeneración si sobrevivió a la ronda
+        const afterBurn = ln.units[sd];
+        if (afterBurn && E.unitHasKeyword(G, afterBurn, 'ephemeral', ln.index)) {
+          E.killUnitInLane(G, sd, ln.index);
+          return;
+        }
+
         const survivor = ln.units[sd];
         if (survivor && E.unitHasKeyword(G, survivor, 'regen', ln.index)) {
           survivor.damage = 0;
         }
       });
     });
+
+    // Devolver unidades con Control Mental temporal ("Esta ronda") a su dueño original
+    ['player', 'ai'].forEach(sd => {
+      G.lanes.forEach(ln => {
+        const u = ln.units[sd];
+        if (!u || !u.returnControlSide) return;
+        const origSide = u.returnControlSide;
+        u.returnControlSide = null;
+        ln.units[sd] = null;
+        u.owner = origSide;
+        const baseC = G.cardMap.get(u.baseCardId);
+        const destLn = (!ln.units[origSide] && E.canCardEnterLane(baseC, ln, null, G))
+          ? ln
+          : G.lanes.find(l => !l.units[origSide] && E.canCardEnterLane(baseC, l, null, G));
+        if (destLn) {
+          destLn.units[origSide] = u;
+        } else if (G.sides[origSide].hand.length < 10) {
+          G.sides[origSide].hand.push({ uid: E.uid('mcr'), cardId: u.baseCardId, levelIdx: u.levelIdx || 0, costMod: 0, zeroCost: false });
+        }
+      });
+    });
+
     if (!G.winner) E.startNewRound(G, false);
   }
 
   Object.assign(E, {
-    ACTION_HANDLERS,
-    checkLegoCondition,
-    executeSingleBlock,
-    fireUnitTrigger,
-    fireRoundStartHooks,
-    fireCommanderAllyDied,
-    playHandCard,
-    castCommander,
-    useCommanderOrder,
-    activateUnitTap,
-    awakenChampionMana,
-    canUnitBlockPair,
-    declareAttack,
-    assignBlocker,
-    confirmBlocks,
-    resolveCombatDamage,
-    passAction,
-    pickDiscoverOption,
-    endCurrentRound
+    ACTION_HANDLERS, checkLegoCondition, executeSingleBlock, fireUnitTrigger,
+    fireRoundStartHooks, fireCommanderAllyDied, playHandCard, castCommander, useCommanderOrder,
+    activateUnitTap, awakenBoardTarget, awakenChampionMana: (G, s, l) => awakenBoardTarget(G, s, l, 'unit'),
+    canUnitBlockPair, declareAttack, assignBlocker, confirmBlocks, resolveCombatDamage,
+    passAction, pickDiscoverOption, endCurrentRound
   });
 })();

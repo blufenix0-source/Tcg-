@@ -1,5 +1,5 @@
 /* ==========================================================================
- * MÓDULO 2 (V4) — LA FORJA BLINDADA (NIVELES 1..∞ + DESPLEGABLE KEYWORDS)
+ * MÓDULO 2 (V5) — LA FORJA AUTÓNOMA (COMPATIBLE CON CARTAS V1 Y CACHÉ PWA)
  * Archivo: js/forge.js
  * ========================================================================== */
 (function () {
@@ -8,6 +8,7 @@
   const st = {
     subView: 'gallery',
     draft: null,
+    editingRawIdx: -1,
     scope: 'lv',
     activeLv: 0,
     q: '',
@@ -22,20 +23,152 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
+  function localUid(p = 'id') {
+    return `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function normZoom(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return 1;
+    return n > 5 ? +(n / 100).toFixed(2) : n;
+  }
+
+  function normFrame(frame) {
+    const f = frame || {};
+    const x = Number.isFinite(Number(f.x ?? f.posX)) ? Number(f.x ?? f.posX) : 50;
+    const y = Number.isFinite(Number(f.y ?? f.posY)) ? Number(f.y ?? f.posY) : 25;
+    return { x, y, zoom: normZoom(f.zoom ?? f.scale) };
+  }
+
+  function localFrameStyle(frame) {
+    const f = normFrame(frame);
+    return `object-fit:cover;object-position:${f.x}% ${f.y}%;transform:scale(${f.zoom});transform-origin:${f.x}% ${f.y}%;`;
+  }
+
+  /* Constructores autónomos (funcionan incluso si schema-lego anterior sigue en caché) */
+  function localCreateBlock(trigger = 'on_play') {
+    return {
+      id: localUid('blk'),
+      trigger,
+      condition: 'none',
+      action: 'deal_damage',
+      target: trigger === 'cmd_passive' ? 'synergy_allies' : 'chosen_enemy',
+      amount: 2, atkMod: 1, hpMod: 1,
+      keywordId: 'quick_attack', duration: 'permanent',
+      laneDest: 'adjacent', poolFilter: 'any', tokenRef: 'self_copy',
+      manaCost: 1, cooldown: 2
+    };
+  }
+
+  function localSyncRoot(c) {
+    if (!c || !Array.isArray(c.levels) || !c.levels.length) return c;
+    const lv0 = c.levels[0];
+    if (lv0.name || !c.name) c.name = lv0.name || c.name || '';
+    else lv0.name = c.name;
+    lv0.imgFrame    = normFrame(lv0.imgFrame);
+    c.image         = lv0.image || '';
+    c.imgFrame      = normFrame(lv0.imgFrame);
+    c.atk           = Number(lv0.atk ?? 0);
+    c.hp            = Number(lv0.hp ?? 1);
+    c.pilotBonusAtk = Number(lv0.pilotBonusAtk ?? 2);
+    c.pilotBonusHp  = Number(lv0.pilotBonusHp ?? 2);
+    c.spellSpeed    = lv0.spellSpeed || (c.type === 'emergency' ? 'burst' : 'fast');
+    c.keywords      = Array.isArray(lv0.keywords) ? lv0.keywords : [];
+    c.blocks        = Array.isArray(lv0.blocks) ? lv0.blocks : [];
+    return c;
+  }
+
+  function localCreateBlankCard(type = 'unit') {
+    const defTrig = (type === 'spell' || type === 'emergency') ? 'spell_resolve'
+      : type === 'terrain' ? 'aura_lane' : 'on_play';
+    const card = {
+      id: localUid('crd'),
+      type,
+      name: '',
+      color: 'neutral',
+      cost: type === 'emergency' || type === 'token' ? 0 : 2,
+      franchiseName: '',
+      codexTags: [],
+      signatureSpellId: '',
+      commanderBlocks: [],
+      levels: [{
+        id: localUid('lv'),
+        name: '',
+        image: '',
+        imgFrame: { x: 50, y: 25, zoom: 1 },
+        atk: type === 'equipment' ? 1 : (type === 'mecha' ? 3 : 2),
+        hp:  type === 'equipment' ? 1 : (type === 'mecha' ? 4 : 3),
+        pilotBonusAtk: 2,
+        pilotBonusHp: 2,
+        spellSpeed: type === 'emergency' ? 'burst' : 'fast',
+        keywords: [],
+        blocks: (type === 'spell' || type === 'emergency' || type === 'terrain') ? [localCreateBlock(defTrig)] : [],
+        levelUpRule: { templateId: 'strikes_dealt', goal: 2, filterTag: '', resetOnDeath: false }
+      }],
+      updatedAt: Date.now()
+    };
+    return localSyncRoot(card);
+  }
+
+  function localNormalizeCard(raw) {
+    if (!raw || typeof raw !== 'object') return localCreateBlankCard('unit');
+    const c = JSON.parse(JSON.stringify(raw));
+    if (c.id === undefined || c.id === null || c.id === '') c.id = localUid('crd');
+    c.type = c.type || 'unit';
+    c.color = c.color || 'neutral';
+    c.cost = c.type === 'emergency' ? 0 : Math.max(0, Number(c.cost ?? 2));
+    c.codexTags = Array.isArray(c.codexTags) ? c.codexTags.filter(Boolean) : [];
+    c.commanderBlocks = Array.isArray(c.commanderBlocks) ? c.commanderBlocks : [];
+
+    const normKw = (k) => !k ? null : (typeof k === 'string' ? { id: k, value: 1 } : (k.id ? { id: k.id, value: Math.max(1, Number(k.value) || 1) } : null));
+    const rootImg = c.image || c.img || c.art || '';
+
+    if (!Array.isArray(c.levels) || c.levels.length === 0) {
+      c.levels = [{
+        id: localUid('lv'),
+        name: c.name || '',
+        image: rootImg,
+        imgFrame: normFrame(c.imgFrame),
+        atk: Number.isFinite(Number(c.atk)) ? Number(c.atk) : (c.type === 'equipment' ? 1 : 2),
+        hp:  Number.isFinite(Number(c.hp))  ? Number(c.hp)  : (c.type === 'equipment' ? 1 : 3),
+        pilotBonusAtk: Number(c.pilotBonusAtk ?? 2),
+        pilotBonusHp:  Number(c.pilotBonusHp ?? 2),
+        spellSpeed: c.spellSpeed || (c.type === 'emergency' ? 'burst' : 'fast'),
+        keywords: Array.isArray(c.keywords) ? c.keywords.map(normKw).filter(Boolean) : [],
+        blocks:   Array.isArray(c.blocks) ? c.blocks : [],
+        levelUpRule: Object.assign({ templateId: 'strikes_dealt', goal: 2, filterTag: '', resetOnDeath: false }, c.levelUpRule || {})
+      }];
+    } else {
+      c.levels = c.levels.map((lv, idx) => ({
+        id: lv.id || localUid('lv'),
+        name: lv.name || (idx === 0 ? (c.name || '') : `${c.name || 'Carta'} (Nv.${idx + 1})`),
+        image: lv.image || lv.img || lv.art || (idx === 0 ? rootImg : ''),
+        imgFrame: normFrame(lv.imgFrame || (idx === 0 ? c.imgFrame : null)),
+        atk: Number.isFinite(Number(lv.atk)) ? Number(lv.atk) : Number(c.atk ?? 2),
+        hp:  Number.isFinite(Number(lv.hp))  ? Number(lv.hp)  : Number(c.hp ?? 3),
+        pilotBonusAtk: Number(lv.pilotBonusAtk ?? c.pilotBonusAtk ?? 2),
+        pilotBonusHp:  Number(lv.pilotBonusHp ?? c.pilotBonusHp ?? 2),
+        spellSpeed: lv.spellSpeed || c.spellSpeed || (c.type === 'emergency' ? 'burst' : 'fast'),
+        keywords: Array.isArray(lv.keywords) ? lv.keywords.map(normKw).filter(Boolean) : [],
+        blocks:   Array.isArray(lv.blocks) ? lv.blocks : [],
+        levelUpRule: Object.assign({ templateId: 'strikes_dealt', goal: 2, filterTag: '', resetOnDeath: false }, lv.levelUpRule || {})
+      }));
+    }
+    return localSyncRoot(c);
+  }
+
   async function persistCards(cardsArr) {
     const state = window.TCGBridge.getState();
     state.cards = cardsArr;
     await window.TCGBridge.saveState();
   }
 
-  function safeNormalizeAll(rawCards) {
-    const S = window.TCGSchema;
-    return (rawCards || []).filter(Boolean).map(c => {
-      try {
-        return S.normalizeCard(c);
-      } catch (_) {
-        return c;
-      }
+  function getIndexedCards() {
+    const rawList = (window.TCGBridge?.getState?.() || {}).cards || [];
+    return rawList.map((raw, rawIdx) => {
+      const norm = localNormalizeCard(raw);
+      norm._rawIdx = rawIdx;
+      return norm;
     });
   }
 
@@ -62,9 +195,8 @@
   }
 
   function refreshPreviewOnly() {
-    const S = window.TCGSchema;
-    if (!st.draft || !S) return;
-    S.syncRootFromLevel0(st.draft);
+    if (!st.draft) return;
+    localSyncRoot(st.draft);
     const box = document.getElementById('tcg-forge-preview-box');
     if (box && window.TCGCardView) {
       box.innerHTML = window.TCGCardView.render(st.draft, {
@@ -75,18 +207,13 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 1. RENDER PRINCIPAL DE #view-forge (CON DIAGNÓSTICO EN PANTALLA)
+   * 1. RENDER PRINCIPAL DE #view-forge
    * ------------------------------------------------------------------------ */
   function renderForge() {
     const host = document.getElementById('view-forge');
     if (!host) return;
     try {
-      if (!window.TCGSchema) throw new Error('No se cargó js/schema-lego.js');
-      if (!window.TCGBridge) throw new Error('No se cargó js/bridge-db.js');
-
-      const state = window.TCGBridge.getState() || {};
-      const allCards = safeNormalizeAll(state.cards || []);
-
+      const allCards = getIndexedCards();
       host.innerHTML = `
         <div class="max-w-6xl mx-auto space-y-3 pb-8">
           ${st.subView === 'editor' ? renderEditorView(allCards) : renderGalleryView(allCards)}
@@ -96,26 +223,31 @@
       console.error('[TCGForge Error]', err);
       host.innerHTML = `
         <div class="max-w-xl mx-auto p-4 rounded-2xl bg-rose-950/60 border-2 border-rose-400 text-rose-100 space-y-2">
-          <div class="text-sm font-black">⚠ Error al renderizar La Forja</div>
-          <div class="text-xs font-mono bg-black/50 p-2 rounded-lg">${esc(err && err.message ? err.message : String(err))}</div>
+          <div class="text-sm font-black">⚠ Error en La Forja</div>
+          <div class="text-xs font-mono bg-black/50 p-2 rounded-lg">${esc(err?.message || String(err))}</div>
+          <button type="button" onclick="TCGForge.backToGallery()" class="h-8 px-3 rounded-lg bg-white/15 text-xs font-bold">Volver</button>
         </div>
       `;
     }
   }
 
-  function renderGalleryView(allCards) {
+  function filterIndexedCards(allCards) {
     const S = window.TCGSchema;
-    const actionsList = S.LEGO_ACTIONS || S.ACTIONS || [];
-    const hints = collectCatalogHints(allCards);
     const q = S.normKey(st.q);
-
-    const filtered = allCards.filter(c => {
+    return allCards.filter(c => {
       if (st.filterType !== 'all' && c.type !== st.filterType) return false;
       if (st.filterColor !== 'all' && c.color !== st.filterColor) return false;
       if (st.filterFranchise !== 'all' && S.normKey(c.franchiseName) !== S.normKey(st.filterFranchise)) return false;
       if (q && !S.normKey(`${c.name} ${c.franchiseName || ''} ${(c.codexTags || []).join(' ')}`).includes(q)) return false;
       return true;
     }).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+
+  function renderGalleryView(allCards) {
+    const S = window.TCGSchema;
+    const actionsList = S.LEGO_ACTIONS || S.ACTIONS || [];
+    const hints = collectCatalogHints(allCards);
+    const filtered = filterIndexedCards(allCards);
 
     return `
       <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-white/10">
@@ -185,16 +317,17 @@
           const clr = S.byId(S.COLORS, c.color) || S.COLORS[0];
           const typ = S.byId(S.CARD_TYPES, c.type) || S.CARD_TYPES[1];
           const lvCount = c.levels?.length || 1;
+          const rIdx = c._rawIdx;
           return `
             <div class="rounded-2xl bg-[#111824] border-2 overflow-hidden flex flex-col justify-between shadow" style="border-color:${clr.hex}66">
-              <div onclick="TCGForge.editCard('${c.id}')" class="cursor-pointer">
+              <div onclick="TCGForge.editAt(${rIdx})" class="cursor-pointer">
                 <div class="px-2 py-1 bg-[#090d14] border-b border-white/10 flex items-center gap-1.5">
                   <span class="w-5 h-5 rounded-full bg-sky-400 text-black text-[10px] font-black flex items-center justify-center flex-shrink-0">${c.type === 'emergency' ? 0 : c.cost}</span>
                   <span class="text-[11px] font-black text-white truncate flex-1">${esc(c.name || 'Sin nombre')}</span>
                   <span class="tcg-mana-pip ${clr.pipClass}" style="width:14px;height:14px;font-size:8px;">${clr.code}</span>
                 </div>
                 <div class="h-24 bg-[#070a10] relative overflow-hidden flex items-center justify-center">
-                  ${c.image ? `<img src="${c.image}" class="w-full h-full pointer-events-none" style="${S.imgFrameStyle(c.imgFrame)}" />`
+                  ${c.image ? `<img src="${c.image}" referrerpolicy="no-referrer" class="w-full h-full pointer-events-none" style="${localFrameStyle(c.imgFrame)}" />`
                             : `<i class="fa-solid ${typ.icon} text-2xl opacity-35" style="color:${clr.hex}"></i>`}
                   <span class="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/80 text-[8.5px] font-black" style="color:${typ.color}">${esc(typ.label.split(' ')[0])}</span>
                   ${lvCount > 1 ? `<span class="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-amber-400 text-black text-[8.5px] font-black">${lvCount} Nvs</span>` : ''}
@@ -203,11 +336,11 @@
               </div>
 
               <div class="px-2 py-1.5 bg-[#0b1018] border-t border-white/10 flex items-center justify-between gap-1">
-                <button type="button" onclick="TCGForge.editCard('${c.id}')"
+                <button type="button" onclick="TCGForge.editAt(${rIdx})"
                         class="flex-1 h-7 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[10.5px] font-black">Editar</button>
-                <button type="button" onclick="TCGForge.duplicateCard('${c.id}')" title="Duplicar"
+                <button type="button" onclick="TCGForge.duplicateAt(${rIdx})" title="Duplicar"
                         class="w-7 h-7 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 text-[10.5px]"><i class="fa-solid fa-copy"></i></button>
-                <button type="button" onclick="TCGForge.deleteCard('${c.id}')" title="Eliminar"
+                <button type="button" onclick="TCGForge.deleteAt(${rIdx})" title="Eliminar"
                         class="w-7 h-7 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[10.5px]">✕</button>
               </div>
             </div>
@@ -219,7 +352,7 @@
 
   function renderEditorView(allCards) {
     const S = window.TCGSchema;
-    if (!st.draft) st.draft = S.createBlankCard('unit');
+    if (!st.draft) st.draft = localCreateBlankCard('unit');
     const d = st.draft;
     const typ = S.byId(S.CARD_TYPES, d.type) || S.CARD_TYPES[1];
     const isChamp = d.type === 'champion';
@@ -229,8 +362,8 @@
     const lv = d.levels[st.activeLv];
     const hasNextLv = st.activeLv < d.levels.length - 1;
     const hints = collectCatalogHints(allCards);
-    const spellPool = allCards.filter(c => c.type === 'spell' && c.id !== d.id);
-    const tokenPool = allCards.filter(c => c.type === 'token' && c.id !== d.id);
+    const spellPool = allCards.filter(c => c.type === 'spell' && String(c.id) !== String(d.id));
+    const tokenPool = allCards.filter(c => c.type === 'token' && String(c.id) !== String(d.id));
 
     return `
       <div class="p-2.5 rounded-2xl bg-[#111824] border border-white/10 flex flex-wrap items-center justify-between gap-2">
@@ -263,7 +396,7 @@
               </button>` : ''}
           </div>
           <div id="tcg-forge-preview-box">
-            ${window.TCGCardView.render(d, { levelIndex: st.activeLv, showCommander: st.scope === 'cmd' })}
+            ${window.TCGCardView ? window.TCGCardView.render(d, { levelIndex: st.activeLv, showCommander: st.scope === 'cmd' }) : ''}
           </div>
         </div>
 
@@ -318,7 +451,7 @@
                   <select onchange="TCGForge.setRootProp('signatureSpellId', this.value, false)"
                           class="w-full h-8 px-2 rounded-xl bg-[#090d14] border border-amber-400/35 text-xs font-bold text-amber-200">
                     <option value="">Impulso de Campeón (Auto)</option>
-                    ${spellPool.map(sp => `<option value="${sp.id}" ${d.signatureSpellId === sp.id ? 'selected' : ''}>${esc(sp.name)}</option>`).join('')}
+                    ${spellPool.map(sp => `<option value="${sp.id}" ${String(d.signatureSpellId) === String(sp.id) ? 'selected' : ''}>${esc(sp.name)}</option>`).join('')}
                   </select>
                 </div>` : ''}
             </div>
@@ -385,7 +518,7 @@
 
   function renderLevelTabPanel(d, lv, lvIdx, hasNextLv, typ, tokenPool) {
     const S = window.TCGSchema;
-    const f = lv.imgFrame || { x: 50, y: 25, zoom: 1 };
+    const f = normFrame(lv.imgFrame);
     const activeKws = Array.isArray(lv.keywords) ? lv.keywords : [];
     const activeIds = new Set(activeKws.map(k => k.id));
     const availKws = S.KEYWORDS
@@ -429,21 +562,21 @@
 
         <div class="p-2 rounded-xl bg-[#090d14] border border-white/10 grid grid-cols-3 gap-2 items-center">
           <div>
-            <label class="text-[9.5px] font-bold text-slate-400">Encuadre X (${Math.round(f.x ?? 50)}%)</label>
-            <input type="range" min="0" max="100" value="${f.x ?? 50}"
+            <label class="text-[9.5px] font-bold text-slate-400">Encuadre X (${Math.round(f.x)}%)</label>
+            <input type="range" min="0" max="100" value="${f.x}"
                    oninput="TCGForge.setFrame('x', Number(this.value))" class="w-full accent-[#facc15]" />
           </div>
           <div>
-            <label class="text-[9.5px] font-bold text-slate-400">Encuadre Y (${Math.round(f.y ?? 25)}%)</label>
-            <input type="range" min="0" max="100" value="${f.y ?? 25}"
+            <label class="text-[9.5px] font-bold text-slate-400">Encuadre Y (${Math.round(f.y)}%)</label>
+            <input type="range" min="0" max="100" value="${f.y}"
                    oninput="TCGForge.setFrame('y', Number(this.value))" class="w-full accent-[#facc15]" />
           </div>
           <div>
             <div class="flex justify-between text-[9.5px] font-bold text-slate-400">
-              <span>Zoom (${Number(f.zoom ?? 1).toFixed(2)}x)</span>
+              <span>Zoom (${Number(f.zoom).toFixed(2)}x)</span>
               <button type="button" onclick="TCGForge.resetFrame()" class="text-sky-300 hover:underline">Reset</button>
             </div>
-            <input type="range" min="100" max="260" value="${Math.round((f.zoom ?? 1) * 100)}"
+            <input type="range" min="100" max="260" value="${Math.round(f.zoom * 100)}"
                    oninput="TCGForge.setFrame('zoom', Number(this.value) / 100)" class="w-full accent-[#facc15]" />
           </div>
         </div>
@@ -677,7 +810,7 @@
                     <select onchange="TCGForge.setBlockProp(${idx}, 'tokenRef', this.value, ${isCmd})"
                             class="h-7 px-2 rounded-lg bg-[#111824] border border-white/15 text-[10.5px] font-bold text-white">
                       <option value="self_copy" ${b.tokenRef === 'self_copy' ? 'selected' : ''}>Clon de sí mismo</option>
-                      ${tokenPool.map(tk => `<option value="${tk.id}" ${b.tokenRef === tk.id ? 'selected' : ''}>Token: ${esc(tk.name)}</option>`).join('')}
+                      ${tokenPool.map(tk => `<option value="${tk.id}" ${String(b.tokenRef) === String(tk.id) ? 'selected' : ''}>Token: ${esc(tk.name)}</option>`).join('')}
                     </select>
                   </div>` : ''}
 
@@ -707,7 +840,7 @@
   function renderLevelUpRuleBox(rule, nextLvNum) {
     const S = window.TCGSchema;
     const tplList = S.LEVELUP_TEMPLATES || S.LEVEL_UP_TEMPLATES || [];
-    const r = rule || S.createLevelUpRule();
+    const r = rule || { templateId: 'strikes_dealt', goal: 2, filterTag: '', resetOnDeath: false };
     const tpl = S.byId(tplList, r.templateId) || tplList[0] || {};
 
     return `
@@ -751,23 +884,14 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 2. API PÚBLICA Y AUTO-ENGANCHE A TCGApp
+   * 2. API PÚBLICA PROTEGIDA CON TRY/CATCH E ÍNDICE DIRECTO
    * ------------------------------------------------------------------------ */
   window.TCGForge = {
     render: renderForge,
 
     setGalleryQuery(val) {
       st.q = val || '';
-      const allCards = safeNormalizeAll((window.TCGBridge.getState() || {}).cards || []);
-      const S = window.TCGSchema;
-      const q = S.normKey(st.q);
-      const filtered = allCards.filter(c => {
-        if (st.filterType !== 'all' && c.type !== st.filterType) return false;
-        if (st.filterColor !== 'all' && c.color !== st.filterColor) return false;
-        if (st.filterFranchise !== 'all' && S.normKey(c.franchiseName) !== S.normKey(st.filterFranchise)) return false;
-        if (q && !S.normKey(`${c.name} ${c.franchiseName || ''} ${(c.codexTags || []).join(' ')}`).includes(q)) return false;
-        return true;
-      }).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      const filtered = filterIndexedCards(getIndexedCards());
       const grid = document.getElementById('tcg-forge-grid');
       if (grid) grid.innerHTML = renderGalleryGridHTML(filtered);
     },
@@ -775,21 +899,38 @@
     setGalleryFilter(k, val) { st[k] = val; renderForge(); },
 
     newCard(type = 'unit') {
-      st.draft = window.TCGSchema.createBlankCard(type);
-      st.scope = 'lv';
-      st.activeLv = 0;
-      st.subView = 'editor';
-      renderForge();
+      try {
+        st.editingRawIdx = -1;
+        st.draft = localCreateBlankCard(type);
+        st.scope = 'lv';
+        st.activeLv = 0;
+        st.subView = 'editor';
+        renderForge();
+      } catch (err) {
+        alert('Error al crear carta: ' + err.message);
+      }
+    },
+
+    editAt(rawIdx) {
+      try {
+        const list = (window.TCGBridge.getState() || {}).cards || [];
+        const raw = list[rawIdx];
+        if (!raw) return;
+        st.editingRawIdx = rawIdx;
+        st.draft = localNormalizeCard(raw);
+        st.scope = 'lv';
+        st.activeLv = 0;
+        st.subView = 'editor';
+        renderForge();
+      } catch (err) {
+        alert('Error al abrir carta: ' + err.message);
+      }
     },
 
     editCard(cardId) {
-      const raw = ((window.TCGBridge.getState() || {}).cards || []).find(c => c.id === cardId);
-      if (!raw) return;
-      st.draft = window.TCGSchema.normalizeCard(raw);
-      st.scope = 'lv';
-      st.activeLv = 0;
-      st.subView = 'editor';
-      renderForge();
+      const list = (window.TCGBridge.getState() || {}).cards || [];
+      const idx = list.findIndex(c => String(c?.id) === String(cardId));
+      if (idx > -1) this.editAt(idx);
     },
 
     backToGallery() { st.subView = 'gallery'; renderForge(); },
@@ -816,14 +957,28 @@
 
     addLevel() {
       if (!st.draft) return;
+      const prev = st.draft.levels[st.draft.levels.length - 1];
+      const nextNum = st.draft.levels.length + 1;
+      const baseTitle = (st.draft.levels[0]?.name || st.draft.name || 'Carta').replace(/\s*\(Nv\.\d+\)\s*$/i, '');
+      const copy = JSON.parse(JSON.stringify(prev));
+      copy.id = localUid('lv');
+      copy.name = `${baseTitle} (Nv.${nextNum})`;
+      if (window.TCGSchema.byId(window.TCGSchema.CARD_TYPES, st.draft.type)?.hasStats) {
+        copy.atk = Number(prev.atk ?? 0) + 1;
+        copy.hp  = Number(prev.hp ?? 1) + 1;
+      }
+      copy.levelUpRule = { templateId: 'strikes_dealt', goal: 2, filterTag: '', resetOnDeath: false };
+      st.draft.levels.push(copy);
       st.scope = 'lv';
-      st.activeLv = window.TCGSchema.addCardLevel(st.draft);
+      st.activeLv = st.draft.levels.length - 1;
       renderForge();
     },
 
     removeLevel(idx) {
       if (!st.draft || st.draft.levels.length <= 1) return;
-      st.activeLv = window.TCGSchema.removeCardLevel(st.draft, idx);
+      st.draft.levels.splice(idx, 1);
+      localSyncRoot(st.draft);
+      st.activeLv = Math.max(0, Math.min(st.draft.levels.length - 1, idx - 1));
       renderForge();
     },
 
@@ -839,7 +994,7 @@
     setFrame(axis, val) {
       const lv = st.draft?.levels?.[st.activeLv];
       if (!lv) return;
-      lv.imgFrame = Object.assign({ x: 50, y: 25, zoom: 1 }, lv.imgFrame || {}, { [axis]: val });
+      lv.imgFrame = Object.assign(normFrame(lv.imgFrame), { [axis]: val });
       refreshPreviewOnly();
     },
 
@@ -874,8 +1029,7 @@
 
     addSelectedKeyword() {
       const picker = document.getElementById('tcg-kw-picker');
-      if (!picker || !picker.value) return;
-      this.addKeyword(picker.value);
+      if (picker && picker.value) this.addKeyword(picker.value);
     },
 
     addKeyword(kwId) {
@@ -898,14 +1052,6 @@
       }
     },
 
-    toggleKeyword(kwId) {
-      const lv = st.draft?.levels?.[st.activeLv];
-      if (!lv) return;
-      if (!Array.isArray(lv.keywords)) lv.keywords = [];
-      if (lv.keywords.some(k => k.id === kwId)) this.removeKeyword(kwId);
-      else this.addKeyword(kwId);
-    },
-
     setKeywordVal(kwId, val) {
       const lv = st.draft?.levels?.[st.activeLv];
       const kw = lv?.keywords?.find(k => k.id === kwId);
@@ -915,14 +1061,13 @@
     },
 
     addBlock(isCmd) {
-      const S = window.TCGSchema;
       if (!st.draft) return;
       if (isCmd) {
-        st.draft.commanderBlocks.push(S.createLegoBlock('cmd_passive'));
+        st.draft.commanderBlocks.push(localCreateBlock('cmd_passive'));
       } else {
         const defTrig = (st.draft.type === 'spell' || st.draft.type === 'emergency') ? 'spell_resolve'
           : st.draft.type === 'terrain' ? 'aura_lane' : 'on_play';
-        st.draft.levels[st.activeLv].blocks.push(S.createLegoBlock(defTrig));
+        st.draft.levels[st.activeLv].blocks.push(localCreateBlock(defTrig));
       }
       renderForge();
     },
@@ -946,59 +1091,70 @@
     setRuleProp(key, val, fullRender = false) {
       const lv = st.draft?.levels?.[st.activeLv];
       if (!lv) return;
-      lv.levelUpRule = Object.assign(window.TCGSchema.createLevelUpRule(), lv.levelUpRule || {}, { [key]: val });
+      lv.levelUpRule = Object.assign({ templateId: 'strikes_dealt', goal: 2, filterTag: '', resetOnDeath: false }, lv.levelUpRule || {}, { [key]: val });
       if (fullRender) renderForge();
       else refreshPreviewOnly();
     },
 
     async saveDraft() {
-      const S = window.TCGSchema;
-      if (!st.draft) return;
-      S.syncRootFromLevel0(st.draft);
-      if (!String(st.draft.name || '').trim()) {
-        alert('Escribe el nombre en el Nivel 1 antes de guardar la carta.');
-        return;
+      try {
+        if (!st.draft) return;
+        localSyncRoot(st.draft);
+        if (!String(st.draft.name || '').trim()) {
+          alert('Escribe el nombre en el Nivel 1 antes de guardar la carta.');
+          return;
+        }
+        st.draft.updatedAt = Date.now();
+        const clean = localNormalizeCard(st.draft);
+        delete clean._rawIdx;
+        const cards = ((window.TCGBridge.getState() || {}).cards || []).slice();
+
+        if (st.editingRawIdx >= 0 && st.editingRawIdx < cards.length) {
+          cards[st.editingRawIdx] = clean;
+        } else {
+          const byIdIdx = cards.findIndex(c => String(c?.id) === String(clean.id));
+          if (byIdIdx > -1) cards[byIdIdx] = clean;
+          else cards.unshift(clean);
+        }
+        await persistCards(cards);
+        st.editingRawIdx = -1;
+        st.subView = 'gallery';
+        renderForge();
+      } catch (err) {
+        alert('Error al guardar carta: ' + err.message);
       }
-      st.draft.updatedAt = Date.now();
-      const clean = S.normalizeCard(st.draft);
-      const cards = ((window.TCGBridge.getState() || {}).cards || []).slice();
-      const idx = cards.findIndex(c => c.id === clean.id);
-      if (idx > -1) cards[idx] = clean;
-      else cards.unshift(clean);
-      await persistCards(cards);
-      st.subView = 'gallery';
-      renderForge();
     },
 
-    async duplicateCard(cardId) {
-      const S = window.TCGSchema;
-      const found = ((window.TCGBridge.getState() || {}).cards || []).find(c => c.id === cardId);
-      if (!found) return;
-      const copy = S.normalizeCard(found);
-      copy.id = S.uid('crd');
+    async duplicateAt(rawIdx) {
+      const list = (window.TCGBridge.getState() || {}).cards || [];
+      if (!list[rawIdx]) return;
+      const copy = localNormalizeCard(list[rawIdx]);
+      copy.id = localUid('crd');
       copy.levels[0].name = `${copy.levels[0].name} (Copia)`;
-      S.syncRootFromLevel0(copy);
+      localSyncRoot(copy);
       copy.updatedAt = Date.now();
-      await persistCards([copy, ...((window.TCGBridge.getState() || {}).cards || [])]);
+      await persistCards([copy, ...list]);
       renderForge();
     },
 
-    async deleteCard(cardId) {
+    async deleteAt(rawIdx) {
       if (!confirm('¿Eliminar esta carta de tu Forja?')) return;
-      const cards = ((window.TCGBridge.getState() || {}).cards || []).filter(c => c.id !== cardId);
-      await persistCards(cards);
-      renderForge();
+      const list = ((window.TCGBridge.getState() || {}).cards || []).slice();
+      if (rawIdx >= 0 && rawIdx < list.length) {
+        list.splice(rawIdx, 1);
+        await persistCards(list);
+        renderForge();
+      }
     },
 
     async loadSamplePack() {
-      const S = window.TCGSchema;
       const cur = ((window.TCGBridge.getState() || {}).cards || []).slice();
       const make = (id, type, color, cost, name, atk, hp, kws = []) => {
-        const c = S.createBlankCard(type);
+        const c = localCreateBlankCard(type);
         c.id = id; c.color = color; c.cost = cost; c.franchiseName = 'Base';
         c.levels[0].name = name; c.levels[0].atk = atk; c.levels[0].hp = hp;
         c.levels[0].keywords = kws.map(k => ({ id: k, value: 1 }));
-        return S.normalizeCard(c);
+        return localNormalizeCard(c);
       };
       const samples = [
         make('smp_champ', 'champion', 'yellow', 3, 'Capitán Solar', 3, 4, ['quick_attack']),
@@ -1009,7 +1165,7 @@
       ];
       let added = 0;
       samples.forEach(sp => {
-        if (!cur.some(x => x.id === sp.id)) { cur.push(sp); added++; }
+        if (!cur.some(x => String(x?.id) === String(sp.id))) { cur.push(sp); added++; }
       });
       await persistCards(cur);
       renderForge();

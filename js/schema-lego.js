@@ -1,5 +1,5 @@
 /* ==========================================================================
- * MÓDULO 1 (V3) — ESQUEMA UNIVERSAL (1..∞ NIVELES + 32 KEYWORDS + 39 ACCIONES)
+ * MÓDULO 1 (V4) — ESQUEMA UNIVERSAL + REGISTRO MODULAR DE PLUGINS (TCGRegistry)
  * Archivo: js/schema-lego.js
  * ========================================================================== */
 (function () {
@@ -28,6 +28,12 @@
 
   function byId(arr, id) {
     return Array.isArray(arr) ? arr.find(x => x.id === id) || null : null;
+  }
+
+  function upsertById(arr, item) {
+    const idx = arr.findIndex(x => x.id === item.id);
+    if (idx > -1) arr[idx] = Object.assign({}, arr[idx], item);
+    else arr.push(item);
   }
 
   function imgFrameStyle(frame) {
@@ -69,7 +75,6 @@
   ];
 
   const KEYWORDS = [
-    // 12 Base Originales
     { id: 'quick_attack',  label: 'Ataque Rápido',   icon: 'fa-bolt',              color: '#38bdf8', hasValue: false },
     { id: 'double_attack', label: 'Doble Golpe',     icon: 'fa-angles-right',      color: '#facc15', hasValue: false },
     { id: 'overwhelm',     label: 'Arrollar',        icon: 'fa-burst',             color: '#f97316', hasValue: false },
@@ -82,7 +87,6 @@
     { id: 'regen',         label: 'Regeneración',    icon: 'fa-heart-pulse',       color: '#4ade80', hasValue: false },
     { id: 'flying',        label: 'Volador (Aire)',  icon: 'fa-feather-pointed',   color: '#7dd3fc', hasValue: false },
     { id: 'amphibious',    label: 'Anfibio (Agua)',  icon: 'fa-water',             color: '#2dd4bf', hasValue: false },
-    // 20 Nuevas Expansión Táctica
     { id: 'lifesteal',     label: 'Robo de Vida',    icon: 'fa-droplet',           color: '#f43f5e', hasValue: false },
     { id: 'thorns',        label: 'Espinas',         icon: 'fa-certificate',       color: '#4ade80', hasValue: true  },
     { id: 'stealth',       label: 'Sigilo',          icon: 'fa-eye-slash',         color: '#94a3b8', hasValue: false },
@@ -147,7 +151,6 @@
   ];
 
   const LEGO_ACTIONS = [
-    // 19 Base Originales
     { id: 'deal_damage',     label: 'Infligir daño',                        aiIntent: 'harm', needsAmount: true },
     { id: 'drain',           label: 'Drenar vida (Daño + Cura)',            aiIntent: 'harm', needsAmount: true },
     { id: 'stun',            label: 'Aturdir',                              aiIntent: 'harm' },
@@ -167,7 +170,6 @@
     { id: 'revive_grave',    label: 'Revivir del Cementerio',               aiIntent: 'help' },
     { id: 'reduce_cost',     label: 'Reducir coste en mano',                aiIntent: 'help', needsAmount: true },
     { id: 'destroy_equip',   label: 'Destruir Equipo o Terreno',            aiIntent: 'harm' },
-    // 20 Nuevas Expansión Táctica
     { id: 'bounce_hand',     label: 'Devolver a la mano',                   aiIntent: 'harm' },
     { id: 'swap_lanes',      label: 'Intercambiar carril aliado',           aiIntent: 'help' },
     { id: 'swap_stats',      label: 'Invertir ATK y HP',                    aiIntent: 'help', needsDuration: true },
@@ -229,14 +231,89 @@
     { id: 'cards_played',      label: 'Jugar X+ Hechizos/Equipos/Terrenos',      needsGoal: true, needsTag: true, supportsReset: true },
     { id: 'units_summoned',    label: 'Invocar X+ Unidades (con etiqueta opc.)', needsGoal: true, needsTag: true, supportsReset: true },
     { id: 'afflictions_done',  label: 'Aturdir/Quemar/Silenciar/Empujar X veces',needsGoal: true, supportsReset: true },
-    { id: 'nexus_threshold',   label: 'Curar o Drenar X+ de vida',               needsGoal: true, supportsReset: true },
+    { id: 'nexus_threshold',   label: 'Curar o Drena X+ de vida',                needsGoal: true, supportsReset: true },
     { id: 'units_died',        label: 'Han muerto X+ unidades',                  needsGoal: true, supportsReset: true },
     { id: 'shields_broken',    label: 'Se han roto X+ Escudos',                  needsGoal: true, supportsReset: true },
     { id: 'awaken_mana',       label: 'Despertar Activo: Pagar X💎 en mesa',     needsGoal: true }
   ];
 
   /* ------------------------------------------------------------------------
-   * 3. CONSTRUCTORES Y NORMALIZACIÓN UNIVERSAL DE NIVELES (1 A ∞)
+   * 3. REGISTRO DE PLUGINS MODULARES (PARA js/extensions.js)
+   * ------------------------------------------------------------------------ */
+  const TCGRegistry = {
+    keywordHooks: {},      // { [kwId]: { onModifyStats, canEnterLane, ... } }
+    keywordDefs: {},       // { [kwId]: def }
+    actionHandlers: {},    // { [actId]: (G, ctx, b, tgts, E) => void }
+    conditionHandlers: {}, // { [condId]: (G, ctx, b, E) => boolean }
+    levelUpHandlers: {},   // { [tplId]: (G, side, targetCtx, laneIdx, rule, E) => boolean }
+    statusBadges: [],      // [ (G, unit, laneIdx, E) => [{ text, cls }] ]
+
+    registerKeyword(def) {
+      if (!def || !def.id) return;
+      upsertById(KEYWORDS, {
+        id: def.id,
+        label: def.label || def.id,
+        icon: def.icon || 'fa-star',
+        color: def.color || '#facc15',
+        hasValue: Boolean(def.hasValue)
+      });
+      this.keywordDefs[def.id] = def;
+      if (def.hooks) this.keywordHooks[def.id] = def.hooks;
+    },
+
+    registerAction(def) {
+      if (!def || !def.id) return;
+      upsertById(LEGO_ACTIONS, {
+        id: def.id,
+        label: def.label || def.id,
+        aiIntent: def.aiIntent || 'help',
+        needsAmount: Boolean(def.needsAmount),
+        needsStats: Boolean(def.needsStats),
+        needsKeyword: Boolean(def.needsKeyword),
+        needsDuration: Boolean(def.needsDuration),
+        needsLaneDest: Boolean(def.needsLaneDest),
+        needsPoolFilter: Boolean(def.needsPoolFilter),
+        needsTokenRef: Boolean(def.needsTokenRef),
+        format: typeof def.format === 'function' ? def.format : null
+      });
+      if (typeof def.handler === 'function') {
+        this.actionHandlers[def.id] = def.handler;
+        if (window.TCGEngine?.ACTION_HANDLERS) {
+          window.TCGEngine.ACTION_HANDLERS[def.id] = def.handler;
+        }
+      }
+    },
+
+    registerCondition(def) {
+      if (!def || !def.id) return;
+      upsertById(LEGO_CONDITIONS, {
+        id: def.id,
+        label: def.label || def.id,
+        short: def.short ?? `[${def.label || def.id}]`
+      });
+      if (typeof def.check === 'function') this.conditionHandlers[def.id] = def.check;
+    },
+
+    registerLevelUp(def) {
+      if (!def || !def.id) return;
+      upsertById(LEVELUP_TEMPLATES, {
+        id: def.id,
+        label: def.label || def.id,
+        needsGoal: Boolean(def.needsGoal),
+        needsTag: Boolean(def.needsTag),
+        supportsReset: Boolean(def.supportsReset),
+        format: typeof def.format === 'function' ? def.format : null
+      });
+      if (typeof def.check === 'function') this.levelUpHandlers[def.id] = def.check;
+    },
+
+    registerStatusBadge(fn) {
+      if (typeof fn === 'function') this.statusBadges.push(fn);
+    }
+  };
+
+  /* ------------------------------------------------------------------------
+   * 4. CONSTRUCTORES Y NORMALIZACIÓN UNIVERSAL DE NIVELES (1 A ∞)
    * ------------------------------------------------------------------------ */
   function createLegoBlock(trigger = 'on_play') {
     return {
@@ -300,26 +377,7 @@
       levels: [lv0],
       updatedAt: Date.now()
     };
-    syncRootFromLevel0(card);
-    return card;
-  }
-
-  function syncRootFromLevel0(card) {
-    if (!card || !Array.isArray(card.levels) || card.levels.length === 0) return card;
-    const lv0 = card.levels[0];
-    if (lv0.name || !card.name) card.name = lv0.name || card.name || '';
-    else lv0.name = card.name;
-
-    card.image         = lv0.image || '';
-    card.imgFrame      = Object.assign({ x: 50, y: 25, zoom: 1 }, lv0.imgFrame || {});
-    card.atk           = Number(lv0.atk ?? 0);
-    card.hp            = Number(lv0.hp ?? 1);
-    card.pilotBonusAtk = Number(lv0.pilotBonusAtk ?? 2);
-    card.pilotBonusHp  = Number(lv0.pilotBonusHp ?? 2);
-    card.spellSpeed    = lv0.spellSpeed || (card.type === 'emergency' ? 'burst' : 'fast');
-    card.keywords      = Array.isArray(lv0.keywords) ? lv0.keywords : [];
-    card.blocks        = Array.isArray(lv0.blocks) ? lv.blocks : [];
-    return card;
+    return syncRootHelper(card);
   }
 
   function normalizeCard(raw) {
@@ -374,7 +432,13 @@
     c.pilotBonusHp  = Number(lv0.pilotBonusHp ?? 2);
     c.spellSpeed    = lv0.spellSpeed || (c.type === 'emergency' ? 'burst' : 'fast');
     c.keywords      = Array.isArray(lv0.keywords) ? lv0.keywords : [];
-    c.blocks        = Array.isArray(lv0.blocks) ? lv0.blocks : [];
+    c.blocks        = Array.isArray(lv0.blocks) ? lv.blocks : [];
+    return c;
+  }
+
+  function syncRootHelper(c) {
+    const n = normalizeCard(c);
+    Object.assign(c, n);
     return c;
   }
 
@@ -399,8 +463,7 @@
     if (!Array.isArray(card.levels) || card.levels.length <= 1) return 0;
     const idx = Math.max(0, Math.min(card.levels.length - 1, Number(levelIdx) || 0));
     card.levels.splice(idx, 1);
-    const norm = normalizeCard(card);
-    Object.assign(card, norm);
+    syncRootHelper(card);
     return Math.max(0, Math.min(card.levels.length - 1, idx - 1));
   }
 
@@ -424,12 +487,13 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 4. TEXTO LEGIBLE EN ESPAÑOL DE LAS 39 ACCIONES Y 24 REGLAS DE NIVEL
+   * 5. TEXTO LEGIBLE EN ESPAÑOL (SOPORTA PLUGINS DINÁMICOS DE extensions.js)
    * ------------------------------------------------------------------------ */
   function formatLegoBlockText(b) {
     if (!b || !b.action) return '';
     const trig = byId(LEGO_TRIGGERS, b.trigger) || byId(CMD_TRIGGERS, b.trigger);
     const cond = byId(LEGO_CONDITIONS, b.condition);
+    const actMeta = byId(LEGO_ACTIONS, b.action);
     const tgt  = byId(LEGO_TARGETS, b.target)?.label || '';
     const durTxt = b.duration === 'round' ? ' esta ronda' : '';
 
@@ -440,6 +504,12 @@
 
     const condPrefix = (cond && cond.short) ? `${cond.short} ` : '';
     let body = '';
+
+    // Si la acción viene de un plugin en extensions.js con su propio formateador, lo usa directo
+    if (actMeta && typeof actMeta.format === 'function') {
+      body = actMeta.format(b, tgt, durTxt);
+      return `${trigPrefix}${condPrefix}${body}.`.replace(/\.\.$/, '.');
+    }
 
     switch (b.action) {
       case 'deal_damage':     body = `Inflige ${b.amount ?? 1} de daño a ${tgt}`; break;
@@ -474,7 +544,6 @@
       case 'revive_grave':    body = `Revive 1 aliado del Cementerio`; break;
       case 'reduce_cost':     body = `Reduce en ${b.amount ?? 1}💎 el coste en mano`; break;
       case 'destroy_equip':   body = `Destruye Equipo o Terreno rival`; break;
-      // 20 Nuevas Acciones
       case 'bounce_hand':     body = `Devuelve a ${tgt} a la mano`; break;
       case 'swap_lanes':      body = `Intercambia de carril con ${tgt}`; break;
       case 'swap_stats':      body = `Invierte el ATK y HP de ${tgt}${durTxt}`; break;
@@ -495,7 +564,7 @@
       case 'discard_hand':    body = `Descarta ${b.amount ?? 1} carta(s) (${tgt})`; break;
       case 'ramp_mana':       body = `Gana +${b.amount ?? 1}💎 de Maná máximo`; break;
       case 'mod_shield':      body = `Modifica ${b.amount ?? 1} seg. de Escudo (${tgt})`; break;
-      default:                body = b.action;
+      default:                body = actMeta?.label || b.action;
     }
     return `${trigPrefix}${condPrefix}${body}.`;
   }
@@ -505,6 +574,12 @@
     const g = Math.max(1, Number(rule.goal) || 1);
     const tag = rule.filterTag ? ` (${rule.filterTag})` : '';
     const seen = rule.resetOnDeath ? ' en mesa' : '';
+    const tplMeta = byId(LEVELUP_TEMPLATES, rule.templateId);
+
+    if (tplMeta && typeof tplMeta.format === 'function') {
+      return `▲ Nv.${nextLevelNum}: ${tplMeta.format(rule, g, tag, seen)}`;
+    }
+
     const map = {
       strikes_dealt:     `Golpea ${g} vez/veces`,
       attacks_declared:  `Ataca ${g} vez/veces`,
@@ -531,11 +606,11 @@
       shields_broken:    `Se han roto ${g}+ Escudos${seen}`,
       awaken_mana:       `Despertar: Pagar ${g}💎 en mesa`
     };
-    return `▲ Nv.${nextLevelNum}: ${map[rule.templateId] || rule.templateId}`;
+    return `▲ Nv.${nextLevelNum}: ${map[rule.templateId] || tplMeta?.label || rule.templateId}`;
   }
 
   /* ------------------------------------------------------------------------
-   * 5. VALIDADOR DE MAZOS Y RENDERIZADOR VISUAL
+   * 6. VALIDADOR DE MAZOS Y RENDERIZADOR VISUAL
    * ------------------------------------------------------------------------ */
   function validateDeck(deck, allCards) {
     const errors = [];
@@ -686,14 +761,9 @@
     `;
   }
 
-  function syncRootHelper(c) {
-    const n = normalizeCard(c);
-    Object.assign(c, n);
-    return c;
-  }
-
+  window.TCGRegistry = TCGRegistry;
   window.TCGSchema = {
-    uid, normKey, byId, imgFrameStyle,
+    uid, normKey, byId, upsertById, imgFrameStyle,
     COLORS, CARD_TYPES, SPELL_SPEEDS, KEYWORDS,
     LEGO_TRIGGERS, TRIGGERS: LEGO_TRIGGERS,
     CMD_TRIGGERS, COMMANDER_TRIGGERS: CMD_TRIGGERS,

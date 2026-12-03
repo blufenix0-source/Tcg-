@@ -1,6 +1,6 @@
 /* ==========================================================================
- * MÓDULO 4A — NÚCLEO DEL MOTOR DE PARTIDA, CARRILES 1-4-1, ESCUDOS Y LEVEL UP
- * Archivo: tcg/js/engine-core.js
+ * MÓDULO 4A (V2) — NÚCLEO DEL MOTOR CON NIVELES UNIVERSALES (1 A ∞)
+ * Archivo: js/engine-core.js
  * ========================================================================== */
 (function () {
   'use strict';
@@ -44,6 +44,59 @@
     return (card.codexTags || []).some(t => S.normKey(t) === f);
   }
 
+  function createSeenStats() {
+    return { cardsPlayed: 0, unitsSummoned: 0, afflictionsDone: 0, healedOrDrained: 0, unitsDied: 0, shieldsBroken: 0 };
+  }
+
+  function createEquipmentInstance(cardId, levelIdx = 0, bearerUnit = null) {
+    return {
+      cardId,
+      levelIdx: Math.max(0, Number(levelIdx) || 0),
+      baseStats: bearerUnit
+        ? Object.assign({}, bearerUnit.stats)
+        : { strikes: 0, attacks: 0, nexusStrikes: 0, kills: 0, damageDealt: 0, survivedHits: 0, devoured: 0 },
+      seenStats: createSeenStats()
+    };
+  }
+
+  function getEquipmentActiveFace(G, equipObj) {
+    if (!equipObj) return null;
+    const card = G.cardMap.get(equipObj.cardId);
+    if (!card) return null;
+    return window.TCGSchema.getCardLevelFace(card, equipObj.levelIdx || 0);
+  }
+
+  function createTerrainInstance(cardId, owner, levelIdx = 0) {
+    return {
+      cardId,
+      owner,
+      levelIdx: Math.max(0, Number(levelIdx) || 0),
+      seenStats: createSeenStats()
+    };
+  }
+
+  function getTerrainActiveFace(G, terrainObj) {
+    if (!terrainObj) return null;
+    const card = G.cardMap.get(terrainObj.cardId);
+    if (!card) return null;
+    return window.TCGSchema.getCardLevelFace(card, terrainObj.levelIdx || 0);
+  }
+
+  /* Notifica contadores "presenciados en mesa" a unidades, pilotos, equipamientos y terrenos del bando */
+  function forEachSideSeenTarget(G, side, cb) {
+    G.lanes.forEach(ln => {
+      const u = ln.units[side];
+      if (u) {
+        cb(u.seenStats);
+        if (u.pilot) cb(u.pilot.seenStats);
+        if (u.equipment?.seenStats) cb(u.equipment.seenStats);
+      }
+      if (ln.terrain && ln.terrain.owner === side && ln.terrain.seenStats) {
+        cb(ln.terrain.seenStats);
+      }
+    });
+  }
+
   /* ------------------------------------------------------------------------
    * 1. CREACIÓN DEL ESTADO DE PARTIDA (CLÁSICO 25 HP / COMMANDER 40 HP)
    * ------------------------------------------------------------------------ */
@@ -57,7 +110,7 @@
       if (mode === 'commander' && deckObj.commanderId === cardId) return;
       const count = Math.min(3, Math.max(0, Number(qty) || 0));
       for (let i = 0; i < count; i++) {
-        mainList.push({ uid: uid('hc'), cardId: c.id, costMod: 0, zeroCost: false });
+        mainList.push({ uid: uid('hc'), cardId: c.id, levelIdx: 0, costMod: 0, zeroCost: false });
       }
     });
 
@@ -72,7 +125,7 @@
       mana: 0,
       maxMana: 0,
       spellMana: 0,
-      shieldCharge: 0, // Barra de 8 segmentos (PvZ Heroes)
+      shieldCharge: 0,
       shieldsLeft: 3,
       emergencyPool: shuffle(emergIds),
       deck: shuffle(mainList),
@@ -88,7 +141,7 @@
         allyDiedUsedThisRound: false
       } : null,
       stats: {
-        cardsPlayedTags: [], // guarda referencias de Hechizos/Armas/Terrenos jugados
+        cardsPlayedTags: [],
         unitsSummonedTags: [],
         afflictionsDone: 0,
         healedOrDrained: 0
@@ -97,22 +150,23 @@
   }
 
   function createMatch(opts) {
+    const S = window.TCGSchema;
     const allCards = opts.allCards || window.TCGBridge.getState().cards || [];
-    const cardMap = new Map(allCards.map(c => [c.id, clone(c)]));
+    const cardMap = new Map(allCards.map(c => {
+      const norm = S.normalizeCard(c);
+      return [norm.id, norm];
+    }));
 
-    // Hechizo comodín automático para copias repetidas de Campeón sin Hechizo Insignia propio
-    const fallbackSig = window.TCGSchema.createBlankCard('spell');
-    Object.assign(fallbackSig, {
-      id: '__champ_impulse__',
-      name: 'Impulso de Campeón',
-      color: 'yellow',
-      cost: 2,
-      spellSpeed: 'burst',
-      blocks: [Object.assign(window.TCGSchema.createLegoBlock('spell_resolve'), {
-        action: 'buff_stats', target: 'chosen_ally', atkMod: 2, hpMod: 2, duration: 'round'
-      })]
-    });
-    cardMap.set(fallbackSig.id, fallbackSig);
+    const fallbackSig = S.createBlankCard('spell');
+    fallbackSig.id = '__champ_impulse__';
+    fallbackSig.color = 'yellow';
+    fallbackSig.cost = 2;
+    fallbackSig.levels[0].name = 'Impulso de Campeón';
+    fallbackSig.levels[0].spellSpeed = 'burst';
+    fallbackSig.levels[0].blocks = [Object.assign(S.createLegoBlock('spell_resolve'), {
+      action: 'buff_stats', target: 'chosen_ally', atkMod: 2, hpMod: 2, duration: 'round'
+    })];
+    cardMap.set(fallbackSig.id, S.normalizeCard(fallbackSig));
 
     const mode = opts.mode || opts.playerDeck?.mode || 'classic';
     const firstSide = Math.random() < 0.5 ? 'player' : 'ai';
@@ -132,7 +186,7 @@
       aiProfile: opts.aiProfile || 'balanced',
       towerFloor: opts.towerFloor || null,
       round: 0,
-      phase: 'mulligan', // 'mulligan' | 'main' | 'combat_block' | 'stack_response' | 'discover' | 'gameover'
+      phase: 'mulligan',
       attackToken: firstSide,
       priority: firstSide,
       consecutivePasses: 0,
@@ -141,8 +195,8 @@
       winReason: '',
       cardMap,
       lanes,
-      stack: [],          // Pila central para hechizos Rápidos / Lentos
-      combat: null,       // { attackerSide, pairs: [{ atkLane, blockerLane }] }
+      stack: [],
+      combat: null,
       pendingDiscover: null,
       globalStats: { unitsDied: 0, shieldsBroken: 0 },
       sides: {
@@ -152,7 +206,6 @@
       log: []
     };
 
-    // Robar 5 cartas iniciales para el Mulligan
     drawCards(G, 'player', 5, true);
     drawCards(G, 'ai', 5, true);
     logEvt(G, `Duelo iniciado en Modo ${mode === 'commander' ? 'Commander (40 HP)' : 'Clásico (25 HP)'}.`);
@@ -160,7 +213,7 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 2. ROBO, MULLIGAN DE 5 CARTAS, MANÁ + SPELL MANA Y REGLA CHAMPION SPELL
+   * 2. ROBO, MULLIGAN, MANÁ Y NIVEL DINÁMICO EN MANO (HECHIZOS/EMERGENCIAS)
    * ------------------------------------------------------------------------ */
   function drawCards(G, side, count = 1, silent = false) {
     const S = G.sides[side];
@@ -193,7 +246,6 @@
   function confirmMulligan(G) {
     if (G.phase !== 'mulligan') return;
 
-    // 1. Mulligan del Jugador
     const P = G.sides.player;
     const toReplace = [];
     P.hand = P.hand.filter((h, idx) => {
@@ -207,7 +259,6 @@
       logEvt(G, `Cambiaste ${toReplace.length} carta(s) en el Mulligan.`);
     }
 
-    // 2. Mulligan automático de la IA (devuelve cartas de coste >= 5)
     const A = G.sides.ai;
     const aiRep = [];
     A.hand = A.hand.filter(h => {
@@ -226,7 +277,6 @@
   function startNewRound(G, isFirstRound = false) {
     if (G.winner) return;
     if (!isFirstRound) {
-      // Guardar hasta 3 gemas sobrantes como Spell Mana (estilo Runeterra)
       ['player', 'ai'].forEach(sd => {
         const S = G.sides[sd];
         S.spellMana = Math.min(3, S.spellMana + S.mana);
@@ -250,7 +300,6 @@
       }
       if (!isFirstRound) drawCards(G, sd, 1);
 
-      // Limpiar estados temporales y reactivar botones Agotar [⚡]
       G.lanes.forEach(ln => {
         const u = ln.units[sd];
         if (!u) return;
@@ -271,18 +320,40 @@
     checkAllLevelUps(G);
   }
 
-  /* Regla Champion Spell: si el Campeón ya está vivo en tu lado, la copia en mano actúa como su Hechizo Insignia */
+  /* Calcula el nivel desbloqueado de cartas en mano (Hechizos/Emergencias escalables o Equipos reciclados) */
+  function getHandCardUnlockedLevel(G, side, baseCard, startLv = 0) {
+    if (!baseCard || !Array.isArray(baseCard.levels) || baseCard.levels.length <= 1) return 0;
+    let lv = Math.max(0, Math.min(baseCard.levels.length - 1, Number(startLv) || 0));
+    if (baseCard.type === 'spell' || baseCard.type === 'emergency') {
+      let guard = 0;
+      while (lv < baseCard.levels.length - 1 && guard < 20) {
+        guard++;
+        const rule = baseCard.levels[lv]?.levelUpRule;
+        if (!rule || rule.templateId === 'awaken_mana') break;
+        if (evaluateLevelRule(G, side, null, -1, rule)) lv += 1;
+        else break;
+      }
+    }
+    return lv;
+  }
+
   function resolveHandEntryCard(G, side, handEntry) {
+    const S = window.TCGSchema;
     const base = G.cardMap.get(handEntry.cardId);
     if (!base) return null;
     if (base.type === 'champion') {
       const aliveOnSide = getSideUnits(G, side).some(u => u.baseCardId === base.id);
       if (aliveOnSide) {
-        const sig = (base.signatureSpellId && G.cardMap.get(base.signatureSpellId)) || G.cardMap.get('__champ_impulse__');
-        return Object.assign({}, sig, { _championSpellFrom: base.name, _originalChampId: base.id });
+        const sigBase = (base.signatureSpellId && G.cardMap.get(base.signatureSpellId)) || G.cardMap.get('__champ_impulse__');
+        const sigLv = getHandCardUnlockedLevel(G, side, sigBase, 0);
+        return Object.assign({}, S.getCardLevelFace(sigBase, sigLv), {
+          _championSpellFrom: base.name,
+          _originalChampId: base.id
+        });
       }
     }
-    return base;
+    const unlockedLv = getHandCardUnlockedLevel(G, side, base, handEntry.levelIdx || 0);
+    return S.getCardLevelFace(base, unlockedLv);
   }
 
   function getEffectiveCardCost(G, side, handEntry, resolvedCard) {
@@ -316,16 +387,16 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 3. UNIDADES EN MESA, ESTADÍSTICAS EFECTIVAS, PILOTAR Y CARRILES 1-4-1
+   * 3. UNIDADES, EQUIPAMIENTOS Y TERRENOS MULTINIVEL EN CARRILES 1-4-1
    * ------------------------------------------------------------------------ */
   function createUnitInstance(G, side, card, opts = {}) {
-    const isChamp = card.type === 'champion';
-    const startLv = isChamp ? Math.min((card.levels?.length || 1) - 1, opts.levelIdx || 0) : 0;
-    const lvData  = isChamp ? (card.levels?.[startLv] || card.levels?.[0]) : card;
+    const base = G.cardMap.get(card.id) || card;
+    const maxLv = Math.max(0, (base.levels?.length || 1) - 1);
+    const startLv = Math.max(0, Math.min(maxLv, Number(opts.levelIdx) || 0));
 
     return {
       uid: uid('unt'),
-      baseCardId: card.id,
+      baseCardId: base.id,
       owner: side,
       isCommander: Boolean(opts.isCommander),
       levelIdx: startLv,
@@ -343,23 +414,19 @@
       silencedRound: false,
       exhausted: false,
       burnStacks: 0,
-      pilot: null,        // Instancia de unidad piloto dentro de un Mecha
-      equipment: null,    // Carta de Equipamiento adjunta
+      pilot: null,
+      equipment: null,
       capturedUnits: [],
       stats: { strikes: 0, attacks: 0, nexusStrikes: 0, kills: 0, damageDealt: 0, survivedHits: 0, devoured: 0 },
-      seenStats: { cardsPlayed: 0, unitsSummoned: 0, afflictionsDone: 0, healedOrDrained: 0, unitsDied: 0, shieldsBroken: 0 },
+      seenStats: createSeenStats(),
       _initKeywordsApplied: false
     };
   }
 
   function getUnitActiveFace(G, unit) {
-    const card = G.cardMap.get(unit.baseCardId);
+    const card = G.cardMap.get(unit?.baseCardId);
     if (!card) return null;
-    if (card.type === 'champion') {
-      const lv = card.levels?.[unit.levelIdx] || card.levels?.[0];
-      return Object.assign({}, card, lv, { type: 'champion', color: card.color, franchiseName: card.franchiseName, codexTags: card.codexTags });
-    }
-    return card;
+    return window.TCGSchema.getCardLevelFace(card, unit.levelIdx || 0);
   }
 
   function applyInitialShieldFlags(G, unit) {
@@ -373,8 +440,8 @@
 
   function getUnitEffective(G, unit, laneIdx = -1) {
     const face = getUnitActiveFace(G, unit);
-    const baseCard = G.cardMap.get(unit.baseCardId);
-    if (!face || !baseCard) return { atk: 0, maxHp: 1, hp: 1, keywords: [], armorVal: 0, blocks: [] };
+    const baseCard = G.cardMap.get(unit?.baseCardId);
+    if (!face || !baseCard) return { atk: 0, maxHp: 1, hp: 1, keywords: [], kwMap: new Map(), armorVal: 0, blocks: [] };
 
     let atk = (face.atk ?? 0) + unit.permAtk + unit.tempAtk;
     let maxHp = Math.max(1, (face.hp ?? 1) + unit.permHp + unit.tempHp);
@@ -393,27 +460,25 @@
     }
 
     if (baseCard.type === 'mecha' && unit.pilot && !unit.silenced) {
-      atk += (baseCard.pilotBonusAtk ?? 2);
-      maxHp += (baseCard.pilotBonusHp ?? 2);
+      atk += (face.pilotBonusAtk ?? 2);
+      maxHp += (face.pilotBonusHp ?? 2);
     }
 
-    const eq = unit.equipment ? G.cardMap.get(unit.equipment.cardId) : null;
-    if (eq) {
-      atk += (eq.atk ?? 0);
-      maxHp += (eq.hp ?? 0);
-      (eq.keywords || []).forEach(addKw);
+    const eqFace = unit.equipment ? getEquipmentActiveFace(G, unit.equipment) : null;
+    if (eqFace) {
+      atk += (eqFace.atk ?? 0);
+      maxHp += (eqFace.hp ?? 0);
+      (eqFace.keywords || []).forEach(addKw);
     }
 
-    // Auras continuas de Terreno en el carril, Mesa aliada y Trono Commander
     if (laneIdx >= 0 && G.lanes[laneIdx]?.terrain) {
-      const tCard = G.cardMap.get(G.lanes[laneIdx].terrain.cardId);
-      (tCard?.blocks || []).filter(b => b.trigger === 'aura_lane').forEach(b => {
+      const tFace = getTerrainActiveFace(G, G.lanes[laneIdx].terrain);
+      (tFace?.blocks || []).filter(b => b.trigger === 'aura_lane').forEach(b => {
         if (b.action === 'buff_stats') { atk += Number(b.atkMod || 0); maxHp += Number(b.hpMod || 0); }
         if (b.action === 'grant_keyword') addKw({ id: b.keywordId, value: 1 });
       });
     }
 
-    // Aura desde el Trono Commander
     const cz = G.sides[unit.owner]?.commandZone;
     if (cz && cz.inZone) {
       const cmdCard = G.cardMap.get(cz.cardId);
@@ -428,7 +493,7 @@
     maxHp = Math.max(1, maxHp);
     const hp = Math.max(0, maxHp - unit.damage);
     const armorVal = kwMap.get('armor')?.value || 0;
-    const blocks = unit.silenced ? [] : [...(face.blocks || []), ...(eq?.blocks || [])];
+    const blocks = unit.silenced ? [] : [...(face.blocks || []), ...(eqFace?.blocks || [])];
 
     return { face, baseCard, atk, maxHp, hp, keywords: Array.from(kwMap.values()), kwMap, armorVal, blocks };
   }
@@ -453,7 +518,8 @@
     if (card.type === 'terrain') return lane.kind === 'land';
     if (card.type === 'equipment') return Boolean(existingAlly);
 
-    const kws = card.type === 'champion' ? (card.levels?.[0]?.keywords || []) : (card.keywords || []);
+    const face = window.TCGSchema.getCardLevelFace(card, card._levelIndex || 0);
+    const kws = face?.keywords || card.keywords || [];
     const hasFly = kws.some(k => k.id === 'flying');
     const hasAmp = kws.some(k => k.id === 'amphibious');
 
@@ -462,7 +528,6 @@
 
     if (!existingAlly) return true;
 
-    // Interacción Pilotar: Mecha sobre Aliado no-Mecha, o Aliado no-Mecha sobre Mecha vacío
     const existingCard = G?.cardMap.get(existingAlly.baseCardId);
     if (card.type === 'mecha' && existingCard?.type !== 'mecha') return true;
     if (existingCard?.type === 'mecha' && !existingAlly.pilot && ['unit', 'champion'].includes(card.type)) return true;
@@ -478,7 +543,7 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 4. DAÑO A UNIDADES, MUERTE, EYECCIÓN DE PILOTO, RECICLAJE Y SÚPER-BLOQUEO
+   * 4. DAÑO, MUERTE, RECICLAJE DE EQUIPAMIENTO CON NIVEL Y SÚPER-BLOQUEO
    * ------------------------------------------------------------------------ */
   function dealDamageToUnit(G, targetUnit, laneIdx, rawAmount, opts = {}) {
     if (!targetUnit || rawAmount <= 0) return { dealt: 0, killed: false };
@@ -486,22 +551,18 @@
     const piercing = Boolean(opts.piercing);
     const lethal   = Boolean(opts.lethal);
 
-    // 1. Barrera (ignorada por Perforante)
     if (targetUnit.barrier && !piercing) {
       targetUnit.barrier = false;
       logEvt(G, `☀ Barrera de "${eff.face.name}" anuló el golpe.`);
       return { dealt: 0, killed: false };
     }
 
-    // 2. Blindaje X (ignorado por Perforante)
     const reduction = piercing ? 0 : eff.armorVal;
     const finalDmg = Math.max(0, rawAmount - reduction);
     if (finalDmg === 0) return { dealt: 0, killed: false };
 
     targetUnit.damage += finalDmg;
-    if (opts.attackerUnit) {
-      opts.attackerUnit.stats.damageDealt += finalDmg;
-    }
+    if (opts.attackerUnit) opts.attackerUnit.stats.damageDealt += finalDmg;
 
     const remainingHp = eff.maxHp - targetUnit.damage;
     const isDead = remainingHp <= 0 || (lethal && finalDmg > 0);
@@ -516,6 +577,7 @@
     if (typeof TCGEngine.fireUnitTrigger === 'function') {
       TCGEngine.fireUnitTrigger(G, targetUnit, laneIdx, 'on_survive');
     }
+    checkAllLevelUps(G);
     return { dealt: finalDmg, killed: false };
   }
 
@@ -528,16 +590,22 @@
     lane.units[side] = null;
     logEvt(G, `💀 "${face?.name || 'Unidad'}" fue destruida en ${lane.label}.`);
 
-    // 1. Reciclar Equipamiento a la mano (estilo Legends of Runeterra)
+    // 1. Reciclar Equipamiento a la mano CONSERVANDO su nivel evolucionado
     if (u.equipment) {
       const S = G.sides[side];
       if (S.hand.length < 10) {
-        S.hand.push({ uid: uid('eqr'), cardId: u.equipment.cardId, costMod: 0, zeroCost: false });
+        S.hand.push({
+          uid: uid('eqr'),
+          cardId: u.equipment.cardId,
+          levelIdx: u.equipment.levelIdx || 0,
+          costMod: 0,
+          zeroCost: false
+        });
       }
       u.equipment = null;
     }
 
-    // 2. Disparar Último Aliento antes de abandonar el contexto
+    // 2. Disparar Último Aliento
     if (!u.silenced && typeof TCGEngine.fireUnitTrigger === 'function') {
       TCGEngine.fireUnitTrigger(G, u, laneIdx, 'last_breath');
     }
@@ -552,7 +620,7 @@
       u.capturedUnits = [];
     }
 
-    // 4. Eyección de Emergencia si era un Mecha Pilotado
+    // 4. Eyección de Emergencia del Piloto
     if (u.pilot) {
       const pilot = u.pilot;
       u.pilot = null;
@@ -563,49 +631,44 @@
       }
     }
 
-    // 5. Destino: Zona de Mando (si es Commander, conservando Level Up) o Cementerio
+    // 5. Zona de Mando o Cementerio
     const S = G.sides[side];
     if (u.isCommander && S.commandZone) {
       S.commandZone.inZone = true;
       S.commandZone.savedLevelIdx = u.levelIdx;
       logEvt(G, `👑 "${face?.name}" regresó a la Zona de Mando (conserva Nv.${u.levelIdx + 1}).`);
     } else {
-      S.graveyard.unshift({ uid: u.uid, cardId: u.baseCardId, name: face?.name || '' });
+      S.graveyard.unshift({ uid: u.uid, cardId: u.baseCardId, levelIdx: u.levelIdx || 0, name: face?.name || '' });
     }
 
-    // 6. Contadores globales y Trono al morir aliado
     G.globalStats.unitsDied += 1;
-    ['player', 'ai'].forEach(sd => {
-      getSideUnits(G, sd).forEach(au => { au.seenStats.unitsDied += 1; });
-    });
+    ['player', 'ai'].forEach(sd => forEachSideSeenTarget(G, sd, seen => { seen.unitsDied += 1; }));
+
     if (typeof TCGEngine.fireCommanderAllyDied === 'function') {
       TCGEngine.fireCommanderAllyDied(G, side);
     }
     checkAllLevelUps(G);
   }
 
-  /* Daño al Nexo con Medidor de Súper-Bloqueo de 8 segmentos (1, 2 o 3 al azar) */
   function dealDamageToNexus(G, targetSide, amount, attackerUnit = null) {
     if (G.winner || amount <= 0) return 0;
     const S = G.sides[targetSide];
 
     if (S.shieldsLeft > 0) {
-      const roll = 1 + Math.floor(Math.random() * 3); // 1, 2 o 3 segmentos
+      const roll = 1 + Math.floor(Math.random() * 3);
       S.shieldCharge += roll;
       if (S.shieldCharge >= 8) {
         S.shieldCharge = 0;
         S.shieldsLeft -= 1;
         G.globalStats.shieldsBroken += 1;
-        ['player', 'ai'].forEach(sd => {
-          getSideUnits(G, sd).forEach(au => { au.seenStats.shieldsBroken += 1; });
-        });
+        ['player', 'ai'].forEach(sd => forEachSideSeenTarget(G, sd, seen => { seen.shieldsBroken += 1; }));
 
         if (S.emergencyPool.length > 0) {
           const idx = Math.floor(Math.random() * S.emergencyPool.length);
           const [emergId] = S.emergencyPool.splice(idx, 1);
-          S.hand.push({ uid: uid('emg'), cardId: emergId, costMod: 0, zeroCost: true });
+          S.hand.push({ uid: uid('emg'), cardId: emergId, levelIdx: 0, costMod: 0, zeroCost: true });
         }
-        logEvt(G, `🛡 ¡SÚPER-BLOQUEO (${targetSide === 'player' ? 'Jugador' : 'IA'})! Golpe anulado y Técnica de Emergencia obtenida (Coste 0).`);
+        logEvt(G, `🛡 ¡SÚPER-BLOQUEO (${targetSide === 'player' ? 'Jugador' : 'IA'})! Golpe anulado y Técnica de Emergencia obtenida.`);
         checkAllLevelUps(G);
         return 0;
       }
@@ -631,60 +694,64 @@
     S.hp = Math.min(S.maxHp, S.hp + amount);
     const gained = Math.max(1, S.hp - before);
     S.stats.healedOrDrained += amount;
-    getSideUnits(G, side).forEach(u => { u.seenStats.healedOrDrained += amount; });
+    forEachSideSeenTarget(G, side, seen => { seen.healedOrDrained += amount; });
     checkAllLevelUps(G);
     return gained;
   }
 
   /* ------------------------------------------------------------------------
-   * 5. EVALUADOR COMPLETO DE LAS 24 PLANTILLAS DE LEVEL UP V2
+   * 5. EVALUADOR UNIVERSAL DE NIVELES (1 A ∞) PARA LAS 8 CLASES DE CARTAS
    * ------------------------------------------------------------------------ */
-  function evaluateChampionRule(G, side, unit, laneIdx, rule) {
+  function evaluateLevelRule(G, side, targetCtx, laneIdx, rule) {
     if (!rule || !rule.templateId || rule.templateId === 'awaken_mana') return false;
     const goal = Math.max(1, Number(rule.goal) || 1);
     const S = G.sides[side];
-    const eff = getUnitEffective(G, unit, laneIdx);
     const allies = getSideUnits(G, side);
-    const rst = Boolean(rule.resetOnDeath);
+
+    const u = targetCtx?.kind === 'equipment' ? targetCtx.bearer
+      : targetCtx?.kind === 'unit' ? targetCtx.unit
+      : targetCtx?.uid ? targetCtx
+      : (laneIdx >= 0 ? G.lanes[laneIdx]?.units[side] : null);
+
+    const seen = targetCtx?.kind === 'equipment' ? targetCtx.equip?.seenStats
+      : targetCtx?.kind === 'terrain' ? targetCtx.terrain?.seenStats
+      : u?.seenStats;
+
+    const baseStats = targetCtx?.kind === 'equipment' ? targetCtx.equip?.baseStats : null;
+    const uStat = (k) => u ? Math.max(0, (u.stats[k] || 0) - (baseStats ? (baseStats[k] || 0) : 0)) : 0;
+    const rst = Boolean(rule.resetOnDeath && seen);
 
     switch (rule.templateId) {
-      case 'strikes_dealt':     return unit.stats.strikes >= goal;
-      case 'attacks_declared':  return unit.stats.attacks >= goal;
-      case 'nexus_strikes':     return unit.stats.nexusStrikes >= goal;
-      case 'direct_kills':      return unit.stats.kills >= goal;
-      case 'damage_dealt':      return unit.stats.damageDealt >= goal;
-      case 'damage_survived':   return unit.stats.survivedHits >= goal;
-      case 'reach_atk':         return eff.atk >= goal;
-      case 'reach_hp':          return eff.hp >= goal;
-      case 'piloted_equipped':  return Boolean(unit.equipment || unit.pilot);
-      case 'devour_allies':     return unit.stats.devoured >= goal;
+      case 'strikes_dealt':     return uStat('strikes') >= goal;
+      case 'attacks_declared':  return uStat('attacks') >= goal;
+      case 'nexus_strikes':     return uStat('nexusStrikes') >= goal;
+      case 'direct_kills':      return uStat('kills') >= goal;
+      case 'damage_dealt':      return uStat('damageDealt') >= goal;
+      case 'damage_survived':   return uStat('survivedHits') >= goal;
+      case 'reach_atk':         return u ? getUnitEffective(G, u, laneIdx).atk >= goal : allies.some(a => getUnitEffective(G, a, a._laneIdx).atk >= goal);
+      case 'reach_hp':          return u ? getUnitEffective(G, u, laneIdx).hp >= goal  : allies.some(a => getUnitEffective(G, a, a._laneIdx).hp >= goal);
+      case 'piloted_equipped':  return targetCtx?.kind === 'equipment' ? true : (u ? Boolean(u.equipment || u.pilot) : allies.some(a => a.equipment || a.pilot));
+      case 'devour_allies':     return uStat('devoured') >= goal;
       case 'board_presence':    return allies.filter(a => matchesTagFilter(G.cardMap.get(a.baseCardId), rule.filterTag)).length >= goal;
-      case 'companion_present': return allies.some(a => a.uid !== unit.uid && matchesTagFilter(G.cardMap.get(a.baseCardId), rule.filterTag));
-      case 'terrain_or_flank':  return laneIdx === 0 || laneIdx === 5 || Boolean(G.lanes[laneIdx]?.terrain);
+      case 'companion_present': return allies.some(a => (!u || a.uid !== u.uid) && matchesTagFilter(G.cardMap.get(a.baseCardId), rule.filterTag));
+      case 'terrain_or_flank':  return laneIdx >= 0 ? (laneIdx === 0 || laneIdx === 5 || Boolean(G.lanes[laneIdx]?.terrain)) : allies.some(a => a._laneIdx === 0 || a._laneIdx === 5 || Boolean(G.lanes[a._laneIdx]?.terrain));
       case 'graveyard_count':   return S.graveyard.length >= goal;
       case 'nexus_critical':    return S.hp <= goal;
       case 'empty_hand':        return S.hand.length === 0;
       case 'mana_or_round':     return G.round >= goal;
-      case 'cards_played': {
-        if (rst) return unit.seenStats.cardsPlayed >= goal;
-        return S.stats.cardsPlayedTags.filter(c => matchesTagFilter(c, rule.filterTag)).length >= goal;
-      }
-      case 'units_summoned': {
-        if (rst) return unit.seenStats.unitsSummoned >= goal;
-        return S.stats.unitsSummonedTags.filter(c => matchesTagFilter(c, rule.filterTag)).length >= goal;
-      }
-      case 'afflictions_done':  return (rst ? unit.seenStats.afflictionsDone : S.stats.afflictionsDone) >= goal;
-      case 'nexus_threshold':   return (rst ? unit.seenStats.healedOrDrained : S.stats.healedOrDrained) >= goal;
-      case 'units_died':        return (rst ? unit.seenStats.unitsDied : G.globalStats.unitsDied) >= goal;
-      case 'shields_broken':    return (rst ? unit.seenStats.shieldsBroken : G.globalStats.shieldsBroken) >= goal;
+      case 'cards_played':      return rst ? seen.cardsPlayed >= goal : S.stats.cardsPlayedTags.filter(c => matchesTagFilter(c, rule.filterTag)).length >= goal;
+      case 'units_summoned':    return rst ? seen.unitsSummoned >= goal : S.stats.unitsSummonedTags.filter(c => matchesTagFilter(c, rule.filterTag)).length >= goal;
+      case 'afflictions_done':  return (rst ? seen.afflictionsDone : S.stats.afflictionsDone) >= goal;
+      case 'nexus_threshold':   return (rst ? seen.healedOrDrained : S.stats.healedOrDrained) >= goal;
+      case 'units_died':        return (rst ? seen.unitsDied : G.globalStats.unitsDied) >= goal;
+      case 'shields_broken':    return (rst ? seen.shieldsBroken : G.globalStats.shieldsBroken) >= goal;
       default:                  return false;
     }
   }
 
   function levelUpUnit(G, unit, laneIdx) {
-    const card = G.cardMap.get(unit.baseCardId);
-    if (!card || card.type !== 'champion') return false;
-    if (unit.levelIdx >= (card.levels?.length || 1) - 1) return false;
+    const card = G.cardMap.get(unit?.baseCardId);
+    if (!card || unit.levelIdx >= (card.levels?.length || 1) - 1) return false;
 
     unit.levelIdx += 1;
     unit._initKeywordsApplied = false;
@@ -697,17 +764,69 @@
     return true;
   }
 
+  function levelUpEquipment(G, unit, laneIdx) {
+    const eq = unit?.equipment;
+    const eqCard = eq ? G.cardMap.get(eq.cardId) : null;
+    if (!eq || !eqCard || eq.levelIdx >= (eqCard.levels?.length || 1) - 1) return false;
+
+    eq.levelIdx += 1;
+    const eqFace = getEquipmentActiveFace(G, eq);
+    if ((eqFace?.keywords || []).some(k => k.id === 'barrier')) unit.barrier = true;
+    if ((eqFace?.keywords || []).some(k => k.id === 'spellshield')) unit.spellshield = true;
+    logEvt(G, `✨ ¡EVOLUCIÓN DE EQUIPO! "${eqFace?.name}" ascendió a Nivel ${eq.levelIdx + 1}.`);
+    return true;
+  }
+
+  function levelUpTerrain(G, laneIdx) {
+    const tr = G.lanes[laneIdx]?.terrain;
+    const tCard = tr ? G.cardMap.get(tr.cardId) : null;
+    if (!tr || !tCard || tr.levelIdx >= (tCard.levels?.length || 1) - 1) return false;
+
+    tr.levelIdx += 1;
+    const tFace = getTerrainActiveFace(G, tr);
+    logEvt(G, `✨ ¡DOMINIO EVOLUCIONADO! "${tFace?.name}" ascendió a Nivel ${tr.levelIdx + 1} en ${G.lanes[laneIdx].label}.`);
+    return true;
+  }
+
   function checkAllLevelUps(G) {
     if (G.winner) return;
     ['player', 'ai'].forEach(sd => {
       G.lanes.forEach(ln => {
         const u = ln.units[sd];
-        if (!u || u.silenced) return;
-        const card = G.cardMap.get(u.baseCardId);
-        if (card?.type !== 'champion') return;
-        const curLv = card.levels?.[u.levelIdx];
-        if (curLv?.levelUpRule && evaluateChampionRule(G, sd, u, ln.index, curLv.levelUpRule)) {
-          levelUpUnit(G, u, ln.index);
+        if (u && !u.silenced) {
+          const card = G.cardMap.get(u.baseCardId);
+          let guardU = 0;
+          while (card && u.levelIdx < (card.levels?.length || 1) - 1 && guardU < 15) {
+            guardU++;
+            const rule = card.levels[u.levelIdx]?.levelUpRule;
+            if (rule && evaluateLevelRule(G, sd, { kind: 'unit', unit: u }, ln.index, rule)) {
+              levelUpUnit(G, u, ln.index);
+            } else break;
+          }
+
+          if (u.equipment) {
+            const eqCard = G.cardMap.get(u.equipment.cardId);
+            let guardE = 0;
+            while (eqCard && u.equipment.levelIdx < (eqCard.levels?.length || 1) - 1 && guardE < 15) {
+              guardE++;
+              const eRule = eqCard.levels[u.equipment.levelIdx]?.levelUpRule;
+              if (eRule && evaluateLevelRule(G, sd, { kind: 'equipment', equip: u.equipment, bearer: u }, ln.index, eRule)) {
+                levelUpEquipment(G, u, ln.index);
+              } else break;
+            }
+          }
+        }
+
+        if (ln.terrain && ln.terrain.owner === sd) {
+          const tCard = G.cardMap.get(ln.terrain.cardId);
+          let guardT = 0;
+          while (tCard && ln.terrain.levelIdx < (tCard.levels?.length || 1) - 1 && guardT < 15) {
+            guardT++;
+            const tRule = tCard.levels[ln.terrain.levelIdx]?.levelUpRule;
+            if (tRule && evaluateLevelRule(G, sd, { kind: 'terrain', terrain: ln.terrain }, ln.index, tRule)) {
+              levelUpTerrain(G, ln.index);
+            } else break;
+          }
         }
       });
     });
@@ -715,10 +834,12 @@
 
   Object.assign(TCGEngine, {
     uid, opp, shuffle, clone, logEvt, matchesTagFilter, matchesUnitSynergy,
+    createEquipmentInstance, getEquipmentActiveFace, createTerrainInstance, getTerrainActiveFace, forEachSideSeenTarget,
     createMatch, drawCards, toggleMulliganIndex, confirmMulligan, startNewRound,
-    resolveHandEntryCard, getEffectiveCardCost, getCommanderCost, canAffordCard, spendMana,
+    getHandCardUnlockedLevel, resolveHandEntryCard, getEffectiveCardCost, getCommanderCost, canAffordCard, spendMana,
     createUnitInstance, getUnitActiveFace, applyInitialShieldFlags, getUnitEffective, unitHasKeyword,
     canCardEnterLane, getSideUnits, dealDamageToUnit, killUnitInLane, dealDamageToNexus, healNexus,
-    evaluateChampionRule, levelUpUnit, checkAllLevelUps
+    evaluateLevelRule, evaluateChampionRule: evaluateLevelRule,
+    levelUpUnit, levelUpEquipment, levelUpTerrain, checkAllLevelUps
   });
 })();

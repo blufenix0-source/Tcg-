@@ -1,312 +1,207 @@
 /* ==========================================================================
- * MÓDULO 1B (V2) — ESQUEMA OFICIAL, ENCUADRE MANUAL, LEVEL UP V2 Y PLUG&PLAY
- * Archivo: tcg/js/schema-lego.js
+ * MÓDULO 1 (V2) — ESQUEMA UNIVERSAL DE NIVELES (1 A ∞), DICCIONARIO LEGO Y VISTA
+ * Archivo: js/schema-lego.js
  * ========================================================================== */
 (function () {
   'use strict';
 
-  /* ------------------------------------------------------------------------
-   * 1. RUEDA OFICIAL DE 7 COLORES + INCOLORO (COMODÍN)
-   * ------------------------------------------------------------------------ */
-  const COLORS = [
-    { id: 'red',     code: 'R', label: 'Rojo',     hex: '#ef4444', pipClass: 'pip-red',     theme: 'Agresión, Quemadura y daño directo' },
-    { id: 'blue',    code: 'U', label: 'Azul',     hex: '#3b82f6', pipClass: 'pip-blue',    theme: 'Control, Aturdir, hechizos y robo' },
-    { id: 'yellow',  code: 'Y', label: 'Amarillo', hex: '#facc15', pipClass: 'pip-yellow',  theme: 'Velocidad, Escudos, Energía y Luz' },
-    { id: 'green',   code: 'G', label: 'Verde',    hex: '#22c55e', pipClass: 'pip-green',   theme: 'Colosos, Kaijus, Arrollar y vitalidad' },
-    { id: 'white',   code: 'W', label: 'Blanco',   hex: '#f8fafc', pipClass: 'pip-white',   theme: 'Vanguardia, Guardia, Armas y orden' },
-    { id: 'black',   code: 'B', label: 'Negro',    hex: '#64748b', pipClass: 'pip-black',   theme: 'Drenar, Devorar, Letal y Cementerio' },
-    { id: 'purple',  code: 'P', label: 'Morado',   hex: '#a855f7', pipClass: 'pip-purple',  theme: 'Sistemas Hax, Capturar, Clones y distorsión' },
-    { id: 'neutral', code: 'C', label: 'Incoloro', hex: '#94a3b8', pipClass: 'pip-neutral', theme: 'Comodín universal (apto en cualquier mazo)' }
-  ];
+  function uid(p = 'id') {
+    return `${p}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function esc(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function normKey(s) {
+    return String(s ?? '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+  }
+
+  function byId(arr, id) {
+    return Array.isArray(arr) ? arr.find(x => x.id === id) || null : null;
+  }
+
+  function imgFrameStyle(frame) {
+    const f = frame || {};
+    const x = Number.isFinite(Number(f.x ?? f.posX)) ? Number(f.x ?? f.posX) : 50;
+    const y = Number.isFinite(Number(f.y ?? f.posY)) ? Number(f.y ?? f.posY) : 25;
+    const z = Number.isFinite(Number(f.zoom ?? f.scale)) && Number(f.zoom ?? f.scale) > 0 ? Number(f.zoom ?? f.scale) : 1;
+    return `object-fit:cover;object-position:${x}% ${y}%;transform:scale(${z});transform-origin:${x}% ${y}%;`;
+  }
 
   /* ------------------------------------------------------------------------
-   * 2. CLASES DE CARTA Y VELOCIDADES DE HECHIZO
+   * 1. CATÁLOGOS BASE (COLORES, CLASES, VELOCIDADES Y PALABRAS CLAVE)
    * ------------------------------------------------------------------------ */
+  const COLORS = [
+    { id: 'neutral', label: 'Incoloro', code: 'N', hex: '#94a3b8', pipClass: 'pip-neutral' },
+    { id: 'red',     label: 'Rojo',     code: 'R', hex: '#f43f5e', pipClass: 'pip-red' },
+    { id: 'blue',    label: 'Azul',     code: 'U', hex: '#38bdf8', pipClass: 'pip-blue' },
+    { id: 'green',   label: 'Verde',    code: 'G', hex: '#22c55e', pipClass: 'pip-green' },
+    { id: 'yellow',  label: 'Amarillo', code: 'Y', hex: '#facc15', pipClass: 'pip-yellow' },
+    { id: 'purple',  label: 'Morado',   code: 'P', hex: '#c084fc', pipClass: 'pip-purple' },
+    { id: 'black',   label: 'Negro',    code: 'B', hex: '#64748b', pipClass: 'pip-black' }
+  ];
+
   const CARD_TYPES = [
-    { id: 'champion',  label: 'Campeón',                 icon: 'fa-crown',         color: '#facc15', inMainDeck: true,  hasStats: true  },
-    { id: 'unit',      label: 'Unidad / Seguidor',       icon: 'fa-user-shield',   color: '#e2e8f0', inMainDeck: true,  hasStats: true  },
-    { id: 'mecha',     label: 'Mecha / Vehículo',        icon: 'fa-robot',         color: '#38bdf8', inMainDeck: true,  hasStats: true  },
-    { id: 'equipment', label: 'Equipamiento',            icon: 'fa-khanda',        color: '#fb923c', inMainDeck: true,  hasStats: false },
-    { id: 'spell',     label: 'Hechizo / Sistema',       icon: 'fa-wand-sparkles', color: '#c084fc', inMainDeck: true,  hasStats: false },
-    { id: 'terrain',   label: 'Terreno (Carril Tierra)', icon: 'fa-mountain-sun',  color: '#22c55e', inMainDeck: true,  hasStats: false },
-    { id: 'emergency', label: 'Técnica de Emergencia',   icon: 'fa-shield-halved', color: '#ef4444', inMainDeck: false, hasStats: false },
-    { id: 'token',     label: 'Token / Invocación',      icon: 'fa-clone',         color: '#94a3b8', inMainDeck: false, hasStats: true  }
+    { id: 'champion',  label: 'Campeón',            icon: 'fa-crown',         color: '#facc15', inMainDeck: true,  hasStats: true },
+    { id: 'unit',      label: 'Unidad',             icon: 'fa-user-shield',   color: '#38bdf8', inMainDeck: true,  hasStats: true },
+    { id: 'mecha',     label: 'Mecha / Montura',    icon: 'fa-robot',         color: '#22d3ee', inMainDeck: true,  hasStats: true },
+    { id: 'equipment', label: 'Equipamiento',       icon: 'fa-khanda',        color: '#fb923c', inMainDeck: true,  hasStats: true },
+    { id: 'spell',     label: 'Hechizo',            icon: 'fa-wand-sparkles', color: '#c084fc', inMainDeck: true,  hasStats: false },
+    { id: 'terrain',   label: 'Terreno',            icon: 'fa-mountain-sun',  color: '#4ade80', inMainDeck: true,  hasStats: false },
+    { id: 'emergency', label: 'Emergencia (Escudo)',icon: 'fa-shield-heart',  color: '#fb7185', inMainDeck: false, hasStats: false },
+    { id: 'token',     label: 'Token / Invocación', icon: 'fa-clone',         color: '#94a3b8', inMainDeck: false, hasStats: true }
   ];
 
   const SPELL_SPEEDS = [
-    { id: 'burst', label: 'Ráfaga', icon: 'fa-bolt', color: '#38bdf8', desc: 'Instantáneo: se resuelve sin respuesta y conservas el turno.' },
-    { id: 'fast',  label: 'Rápido', icon: 'fa-wind', color: '#facc15', desc: 'Jugable en combate o en respuesta; usa la Pila central.' },
-    { id: 'slow',  label: 'Lento',  icon: 'fa-fire', color: '#ef4444', desc: 'Solo fuera de combate en tu acción principal; alto impacto.' }
+    { id: 'burst', label: 'Ráfaga (Instantáneo)', short: 'Ráfaga', color: '#38bdf8' },
+    { id: 'fast',  label: 'Rápido (En Pila)',     short: 'Rápido', color: '#facc15' },
+    { id: 'slow',  label: 'Lento (Fuera combate)',short: 'Lento',  color: '#c084fc' }
   ];
 
-  /* ------------------------------------------------------------------------
-   * 3. PALABRAS CLAVE OFICIALES (PLUG & PLAY: basta 1 línea para nuevas)
-   *    aiRole + aiWeight permiten que la IA evalúe cualquier adición futura.
-   * ------------------------------------------------------------------------ */
   const KEYWORDS = [
-    // Ofensivas
-    { id: 'quick_attack',  label: 'Ataque Rápido',      cat: 'offense', icon: 'fa-bolt',             color: '#38bdf8', hasValue: false, aiRole: 'aggro',   aiWeight: 6, desc: 'Al atacar, golpea antes que su bloqueador.' },
-    { id: 'double_attack', label: 'Doble Golpe',        cat: 'offense', icon: 'fa-angles-right',     color: '#facc15', hasValue: false, aiRole: 'aggro',   aiWeight: 9, desc: 'Al atacar, golpea antes y vuelve a golpear en el paso normal.' },
-    { id: 'overwhelm',     label: 'Arrollar',           cat: 'offense', icon: 'fa-meteor',           color: '#ef4444', hasValue: false, aiRole: 'aggro',   aiWeight: 6, desc: 'El daño sobrante sobre el bloqueador impacta al Nexo enemigo.' },
-    { id: 'lethal',        label: 'Letal',              cat: 'offense', icon: 'fa-skull-crossbones', color: '#a855f7', hasValue: false, aiRole: 'control', aiWeight: 8, desc: 'Cualquier daño que inflija a una unidad la destruye (salvo Barrera).' },
-    { id: 'piercing',      label: 'Perforante',         cat: 'offense', icon: 'fa-crosshairs',       color: '#fb923c', hasValue: false, aiRole: 'aggro',   aiWeight: 5, desc: 'Ignora Blindaje y Barrera; si destruye un Mecha daña en 2 a su piloto.' },
-
-    // Defensivas
-    { id: 'armor',         label: 'Blindaje',           cat: 'defense', icon: 'fa-shield',           color: '#94a3b8', hasValue: true, defaultVal: 1, aiRole: 'tank', aiWeight: 6, desc: 'Recibe X menos de daño de cualquier fuente.' },
-    { id: 'spellshield',   label: 'Escudo de Hechizos', cat: 'defense', icon: 'fa-wand-magic',       color: '#c084fc', hasValue: false, aiRole: 'mid',     aiWeight: 6, desc: 'Anula el próximo hechizo o habilidad enemiga que la afecte.' },
-    { id: 'barrier',       label: 'Barrera',            cat: 'defense', icon: 'fa-sun',              color: '#fde047', hasValue: false, aiRole: 'mid',     aiWeight: 6, desc: 'Anula la próxima instancia de daño que fuera a recibir.' },
-    { id: 'guard',         label: 'Guardia',            cat: 'defense', icon: 'fa-chess-rook',       color: '#f8fafc', hasValue: false, aiRole: 'tank',    aiWeight: 7, desc: 'Obliga a los atacantes terrestres rivales a enfrentarla primero.' },
-    { id: 'regen',         label: 'Regeneración',       cat: 'defense', icon: 'fa-heart-pulse',      color: '#22c55e', hasValue: false, aiRole: 'tank',    aiWeight: 7, desc: 'Al final de la ronda cura toda su vida si sobrevivió.' },
-
-    // De Zona / Flanco
-    { id: 'flying',        label: 'Volador',            cat: 'lane',    icon: 'fa-feather-pointed',  color: '#7dd3fc', hasValue: false, aiRole: 'flank',   aiWeight: 7, desc: 'Puede plantarse, atacar y bloquear en el Carril 1 (Aéreo) además de Tierra.' },
-    { id: 'amphibious',    label: 'Anfibio',            cat: 'lane',    icon: 'fa-water',            color: '#2dd4bf', hasValue: false, aiRole: 'flank',   aiWeight: 7, desc: 'Puede plantarse, atacar y bloquear en el Carril 6 (Acuático) además de Tierra.' }
+    { id: 'quick_attack',  label: 'Ataque Rápido',      icon: 'fa-bolt',            color: '#38bdf8', hasValue: false },
+    { id: 'double_attack', label: 'Doble Golpe',        icon: 'fa-angles-right',    color: '#facc15', hasValue: false },
+    { id: 'overwhelm',     label: 'Arrollar',           icon: 'fa-burst',           color: '#f97316', hasValue: false },
+    { id: 'piercing',      label: 'Perforante',         icon: 'fa-crosshairs',      color: '#fb7185', hasValue: false },
+    { id: 'lethal',        label: 'Letal',              icon: 'fa-skull-crossbones',color: '#a855f7', hasValue: false },
+    { id: 'guard',         label: 'Guardia',            icon: 'fa-shield-halved',   color: '#fde047', hasValue: false },
+    { id: 'armor',         label: 'Blindaje',           icon: 'fa-helmet-safety',   color: '#94a3b8', hasValue: true  },
+    { id: 'barrier',       label: 'Barrera',            icon: 'fa-sun',             color: '#fde047', hasValue: false },
+    { id: 'spellshield',   label: 'Escudo Hechizos',    icon: 'fa-wand-magic',      color: '#c084fc', hasValue: false },
+    { id: 'regen',         label: 'Regeneración',       icon: 'fa-heart-pulse',     color: '#4ade80', hasValue: false },
+    { id: 'flying',        label: 'Volador (Aire)',     icon: 'fa-feather-pointed', color: '#7dd3fc', hasValue: false },
+    { id: 'amphibious',    label: 'Anfibio (Agua)',     icon: 'fa-water',           color: '#2dd4bf', hasValue: false }
   ];
 
   /* ------------------------------------------------------------------------
-   * 4. BLOQUES LEGO DE HABILIDADES (PLUG & PLAY)
+   * 2. PIEZAS DEL SISTEMA LEGO (DISPARADORES, CONDICIONES, ACCIONES, OBJETIVOS)
    * ------------------------------------------------------------------------ */
   const LEGO_TRIGGERS = [
-    { id: 'on_play',       scope: 'field',     label: 'Al Entrar al Campo' },
-    { id: 'on_attack',     scope: 'field',     label: 'Al Atacar' },
-    { id: 'on_strike',     scope: 'field',     label: 'Al Golpear' },
-    { id: 'on_nexus_hit',  scope: 'field',     label: 'Al Golpear el Nexo rival' },
-    { id: 'on_block',      scope: 'field',     label: 'Al Bloquear' },
-    { id: 'on_kill',       scope: 'field',     label: 'Al Matar un enemigo' },
-    { id: 'on_survive',    scope: 'field',     label: 'Al Sobrevivir a daño' },
-    { id: 'last_breath',   scope: 'field',     label: 'Último Aliento (Al morir)' },
-    { id: 'on_pilot',      scope: 'mecha',     label: 'Sincronización (Al ser Pilotado)' },
-    { id: 'activate_tap',  scope: 'field',     label: 'Activar / Agotar [⚡]', usesManaCost: true },
-    { id: 'round_start',   scope: 'field',     label: 'Inicio de Ronda' },
-    { id: 'round_end',     scope: 'field',     label: 'Fin de Ronda' },
-    { id: 'on_spell_cast', scope: 'field',     label: 'Cuando lanzas un Hechizo' },
-    { id: 'aura_lane',     scope: 'terrain',   label: 'Aura Continua en este Carril' },
-    { id: 'aura_board',    scope: 'field',     label: 'Aura Continua en tu Mesa' },
-    { id: 'spell_resolve', scope: 'spell',     label: 'Al Resolver' },
-    { id: 'cmd_passive',   scope: 'commander', label: 'Trono (Pasiva continua en Zona de Mando)' },
-    { id: 'cmd_round',     scope: 'commander', label: 'Trono (Cada Inicio de Ronda)' },
-    { id: 'cmd_ally_died', scope: 'commander', label: 'Trono (1 vez por ronda al morir un aliado)' },
-    { id: 'cmd_order',     scope: 'commander', label: 'Orden de Mando Activa [⚡]', usesManaCost: true, usesCooldown: true }
+    { id: 'on_play',       label: 'Al Entrar / Equipar',     short: 'Al Entrar' },
+    { id: 'spell_resolve', label: 'Al Resolver Hechizo',     short: '' },
+    { id: 'on_attack',     label: 'Al Declarar Ataque',      short: 'Al Atacar' },
+    { id: 'on_block',      label: 'Al Bloquear',             short: 'Al Bloquear' },
+    { id: 'on_strike',     label: 'Al Golpear',              short: 'Al Golpear' },
+    { id: 'on_nexus_hit',  label: 'Al Golpear el Nexo',      short: 'Golpe al Nexo' },
+    { id: 'on_kill',       label: 'Al Matar un Enemigo',     short: 'Al Matar' },
+    { id: 'on_survive',    label: 'Al Sobrevivir a Daño',    short: 'Al Sobrevivir' },
+    { id: 'last_breath',   label: 'Último Aliento (Morir)',  short: 'Último Aliento' },
+    { id: 'on_pilot',      label: 'Al Sincronizar (Piloto)', short: 'Al Pilotar' },
+    { id: 'on_spell_cast', label: 'Al Lanzar un Hechizo',    short: 'Al Lanzar Hechizo' },
+    { id: 'round_start',   label: 'Inicio de Ronda',         short: 'Inicio de Ronda' },
+    { id: 'round_end',     label: 'Fin de Ronda',            short: 'Fin de Ronda' },
+    { id: 'activate_tap',  label: 'Activar [⚡] (Agotar)',   short: 'Activar' },
+    { id: 'aura_lane',     label: 'Aura de Carril (Terreno)',short: 'Aura Carril' },
+    { id: 'aura_board',    label: 'Aura de Mesa Aliada',     short: 'Aura Mesa' }
+  ];
+
+  const CMD_TRIGGERS = [
+    { id: 'cmd_passive',   label: 'Pasiva Continua desde el Trono', short: 'Trono (Pasiva)' },
+    { id: 'cmd_round',     label: 'Inicio de Ronda desde el Trono', short: 'Trono (Ronda)' },
+    { id: 'cmd_ally_died', label: '1 vez/ronda al morir un aliado', short: 'Trono (Aliado muere)' },
+    { id: 'cmd_order',     label: 'Orden Activa [⚡] desde Trono',  short: 'Orden de Mando' }
   ];
 
   const LEGO_CONDITIONS = [
-    { id: 'none',                label: 'Siempre (Sin requisito extra)' },
-    { id: 'resonance_color',     label: 'Resonancia de Color (Otro aliado comparte mi Color)' },
-    { id: 'resonance_franchise', label: 'Lealtad de Franquicia (Otro aliado comparte mi Franquicia)' },
-    { id: 'resonance_codex',     label: 'Sinergia de Códice (Otro aliado comparte Etiqueta Códice)' },
-    { id: 'is_piloted',          label: 'Si esta unidad está Pilotada o Equipada' },
-    { id: 'target_afflicted',    label: 'Si el objetivo está Aturdido o con Quemadura' },
-    { id: 'in_flank_or_terrain', label: 'Si pelea en Carril Aéreo, Acuático o con Terreno activo' },
-    { id: 'nexus_under_half',    label: 'Si tu Nexo tiene la mitad o menos de vida' },
-    { id: 'grave_3plus',         label: 'Si hay 3 o más unidades en tu Cementerio' }
+    { id: 'none',                label: 'Siempre (Sin condición)',               short: '' },
+    { id: 'resonance_color',     label: 'Lealtad de Color (Otro aliado igual)',  short: '[Lealtad Color]' },
+    { id: 'resonance_franchise', label: 'Resonancia de Franquicia',              short: '[Resonancia Franq.]' },
+    { id: 'resonance_codex',     label: 'Sinergia de Códice (Comparte etiqueta)',short: '[Sinergia Códice]' },
+    { id: 'is_piloted',          label: 'Si está Pilotada o Equipada',           short: '[Si está Equipada/Pilotada]' },
+    { id: 'target_afflicted',    label: 'Si hay enemigo Aturdido o Quemado',     short: '[Rival Afligido]' },
+    { id: 'in_flank_or_terrain', label: 'En Aire, Agua o Carril con Terreno',    short: '[Flanco/Terreno]' },
+    { id: 'nexus_under_half',    label: 'Determinación (Tu Nexo ≤ 50% HP)',      short: '[Nexo ≤ 50%]' },
+    { id: 'grave_3plus',         label: 'Cementerio con 3+ cartas',              short: '[Cementerio 3+]' }
   ];
 
-  /* aiIntent ('harm' | 'buff' | 'value' | 'board') guía automáticamente a la IA */
   const LEGO_ACTIONS = [
-    { id: 'stun',            label: 'Aturdir objetivo',                      params: [],                               aiIntent: 'harm',  aiWeight: 7 },
-    { id: 'drain',           label: 'Drenar X de vida',                      params: ['amount'],                       aiIntent: 'harm',  aiWeight: 8 },
-    { id: 'push_lane',       label: 'Desplazar / Empujar de carril',         params: ['laneDest'],                     aiIntent: 'board', aiWeight: 6 },
-    { id: 'hunt_duel',       label: 'Cazar / Forzar duelo 1v1',              params: [],                               aiIntent: 'harm',  aiWeight: 7 },
-    { id: 'burn',            label: 'Aplicar Quemadura / Radiación X',       params: ['amount'],                       aiIntent: 'harm',  aiWeight: 7 },
-    { id: 'silence',         label: 'Silenciar / Sellar Poder',              params: ['duration'],                     aiIntent: 'harm',  aiWeight: 7 },
-    { id: 'devour',          label: 'Devorar aliado (absorber +Atk/+Vida)',  params: [],                               aiIntent: 'buff',  aiWeight: 6 },
-    { id: 'discover',        label: 'Descubrir 1 de 3 cartas',               params: ['poolFilter'],                   aiIntent: 'value', aiWeight: 6 },
-    { id: 'capture',         label: 'Capturar / Encerrar unidad',            params: [],                               aiIntent: 'harm',  aiWeight: 9 },
-    { id: 'spawn_clone',     label: 'Clonar / Invocar en carril libre',      params: ['tokenRef', 'amount'],           aiIntent: 'board', aiWeight: 8 },
-    { id: 'deal_damage',     label: 'Infligir X de daño',                    params: ['amount'],                       aiIntent: 'harm',  aiWeight: 8 },
-    { id: 'buff_stats',      label: 'Otorgar +X / +Y estadísticas',          params: ['atkMod', 'hpMod', 'duration'],  aiIntent: 'buff',  aiWeight: 7 },
-    { id: 'grant_keyword',   label: 'Otorgar Palabra Clave',                 params: ['keywordId', 'duration'],        aiIntent: 'buff',  aiWeight: 7 },
-    { id: 'heal',            label: 'Curar X de vida',                       params: ['amount'],                       aiIntent: 'buff',  aiWeight: 5 },
-    { id: 'draw_cards',      label: 'Robar X carta(s)',                      params: ['amount'],                       aiIntent: 'value', aiWeight: 7 },
-    { id: 'gain_spell_mana', label: 'Recargar X de Spell Mana',              params: ['amount'],                       aiIntent: 'value', aiWeight: 6 },
-    { id: 'revive_grave',    label: 'Revivir unidad desde tu Cementerio',    params: ['poolFilter'],                   aiIntent: 'board', aiWeight: 9 },
-    { id: 'reduce_cost',     label: 'Reducir en X el coste de carta(s)',     params: ['amount', 'poolFilter'],         aiIntent: 'value', aiWeight: 6 },
-    { id: 'destroy_equip',   label: 'Romper Equipamiento o Terreno rival',   params: [],                               aiIntent: 'harm',  aiWeight: 6 }
+    { id: 'deal_damage',     label: 'Infligir daño',               aiIntent: 'harm', needsAmount: true },
+    { id: 'drain',           label: 'Drenar vida (Daño + Cura)',   aiIntent: 'harm', needsAmount: true },
+    { id: 'stun',            label: 'Aturdir',                     aiIntent: 'harm' },
+    { id: 'burn',            label: 'Aplicar Quemadura / Rad.',    aiIntent: 'harm', needsAmount: true },
+    { id: 'silence',         label: 'Silenciar',                   aiIntent: 'harm', needsDuration: true },
+    { id: 'push_lane',       label: 'Desplazar / Empujar carril',  aiIntent: 'harm', needsLaneDest: true },
+    { id: 'hunt_duel',       label: 'Cazar (Forzar duelo 1v1)',    aiIntent: 'harm' },
+    { id: 'devour',          label: 'Devorar aliado (+Stats)',     aiIntent: 'help' },
+    { id: 'capture',         label: 'Capturar unidad',             aiIntent: 'harm' },
+    { id: 'spawn_clone',     label: 'Invocar Token / Clon',        aiIntent: 'help', needsAmount: true, needsTokenRef: true },
+    { id: 'buff_stats',      label: 'Modificar +ATK / +HP',        aiIntent: 'help', needsStats: true,  needsDuration: true },
+    { id: 'grant_keyword',   label: 'Otorgar Palabra Clave',       aiIntent: 'help', needsKeyword: true,needsDuration: true },
+    { id: 'heal',            label: 'Curar vida',                  aiIntent: 'help', needsAmount: true },
+    { id: 'draw_cards',      label: 'Robar cartas',                aiIntent: 'help', needsAmount: true },
+    { id: 'gain_spell_mana', label: 'Recargar Spell Mana',         aiIntent: 'help', needsAmount: true },
+    { id: 'discover',        label: 'Descubrir carta (Elegir 1/3)',aiIntent: 'help', needsPoolFilter: true },
+    { id: 'revive_grave',    label: 'Revivir del Cementerio',      aiIntent: 'help' },
+    { id: 'reduce_cost',     label: 'Reducir coste en mano',       aiIntent: 'help', needsAmount: true },
+    { id: 'destroy_equip',   label: 'Destruir Equipo o Terreno',   aiIntent: 'harm' }
   ];
 
   const LEGO_TARGETS = [
     { id: 'self',            label: 'A mí mismo' },
-    { id: 'front_enemy',     label: 'Enemigo enfrente en este carril' },
+    { id: 'front_enemy',     label: 'Enemigo enfrente' },
     { id: 'chosen_enemy',    label: '1 Enemigo elegido' },
     { id: 'weakest_enemy',   label: 'Enemigo más débil' },
     { id: 'strongest_enemy', label: 'Enemigo más fuerte' },
-    { id: 'lane_enemies',    label: 'Enemigos en este carril' },
+    { id: 'lane_enemies',    label: 'Enemigo en este carril' },
     { id: 'all_enemies',     label: 'Todos los enemigos' },
     { id: 'chosen_ally',     label: '1 Aliado elegido' },
     { id: 'other_allies',    label: 'Tus demás aliados' },
     { id: 'all_allies',      label: 'Todos tus aliados' },
-    { id: 'synergy_allies',  label: 'Aliados de mi Franquicia / Color / Códice' },
-    { id: 'lane_all_units',  label: 'Todas las unidades en este carril (Ambos lados)' },
+    { id: 'synergy_allies',  label: 'Aliados con Sinergia' },
+    { id: 'lane_all_units',  label: 'Todas las unidades del carril' },
     { id: 'enemy_nexus',     label: 'Nexo enemigo' },
-    { id: 'ally_nexus',      label: 'Tu propio Nexo' },
-    { id: 'player_hand',     label: 'Tu mano' }
+    { id: 'ally_nexus',      label: 'Tu Nexo' },
+    { id: 'player_hand',     label: 'Tu Mano' }
+  ];
+
+  /* 24 Plantillas Universales de Subida de Nivel */
+  const LEVELUP_TEMPLATES = [
+    { id: 'strikes_dealt',     label: 'Golpear X veces',                        needsGoal: true },
+    { id: 'attacks_declared',  label: 'Declarar ataque X veces',                needsGoal: true },
+    { id: 'nexus_strikes',     label: 'Golpear el Nexo rival X veces',          needsGoal: true },
+    { id: 'direct_kills',      label: 'Destruir X enemigos',                    needsGoal: true },
+    { id: 'damage_dealt',      label: 'Infligir X+ de daño total',              needsGoal: true },
+    { id: 'damage_survived',   label: 'Sobrevivir a daño X veces',              needsGoal: true },
+    { id: 'reach_atk',         label: 'Alcanzar X+ de Ataque',                  needsGoal: true },
+    { id: 'reach_hp',          label: 'Alcanzar X+ de Vida',                    needsGoal: true },
+    { id: 'piloted_equipped',  label: 'Estar Pilotado o Equipado',              needsGoal: false },
+    { id: 'devour_allies',     label: 'Devorar X aliados',                      needsGoal: true },
+    { id: 'board_presence',    label: 'Controlar X+ aliados (con etiqueta opc.)',needsGoal: true, needsTag: true },
+    { id: 'companion_present', label: 'Tener en mesa a compañero / etiqueta',   needsGoal: false,needsTag: true },
+    { id: 'terrain_or_flank',  label: 'Estar en Terreno, Aire o Agua',          needsGoal: false },
+    { id: 'graveyard_count',   label: 'Tener X+ cartas en tu Cementerio',       needsGoal: true },
+    { id: 'nexus_critical',    label: 'Tu Nexo tiene X o menos de vida',        needsGoal: true },
+    { id: 'empty_hand',        label: 'Quedarte con 0 cartas en mano',          needsGoal: false },
+    { id: 'mana_or_round',     label: 'Llegar a la Ronda X+',                   needsGoal: true },
+    { id: 'cards_played',      label: 'Jugar X+ Hechizos/Equipos/Terrenos',     needsGoal: true, needsTag: true, supportsReset: true },
+    { id: 'units_summoned',    label: 'Invocar X+ Unidades (con etiqueta opc.)',needsGoal: true, needsTag: true, supportsReset: true },
+    { id: 'afflictions_done',  label: 'Aturdir/Quemar/Silenciar/Empujar X veces',needsGoal: true, supportsReset: true },
+    { id: 'nexus_threshold',   label: 'Curar o Drenar X+ de vida',              needsGoal: true, supportsReset: true },
+    { id: 'units_died',        label: 'Han muerto X+ unidades',                 needsGoal: true, supportsReset: true },
+    { id: 'shields_broken',    label: 'Se han roto X+ Escudos',                 needsGoal: true, supportsReset: true },
+    { id: 'awaken_mana',       label: 'Despertar Activo: Pagar X💎 en mesa',    needsGoal: true }
   ];
 
   /* ------------------------------------------------------------------------
-   * 5. CONDICIONES EXPANDIDAS DE LEVEL UP V2 (SIN FORZAR VISTO / GLOBAL)
+   * 3. CONSTRUCTORES Y NORMALIZACIÓN UNIVERSAL DE NIVELES (1 A ∞)
    * ------------------------------------------------------------------------ */
-  const LEVEL_UP_GROUPS = [
-    { id: 'self',   label: '1. Hazañas Propias del Campeón' },
-    { id: 'state',  label: '2. Estado Instantáneo en Mesa' },
-    { id: 'match',  label: '3. Progreso de tu Estrategia en Partida' },
-    { id: 'active', label: '4. Despertar Activo Pagando Maná' }
-  ];
-
-  const LEVEL_UP_TEMPLATES = [
-    // Grupo 1: Hazañas Propias del Campeón
-    { id: 'strikes_dealt',     group: 'self',   label: 'Golpear X veces',                        usesGoal: true,  defaultGoal: 2,  text: 'Golpeo {X} vez/veces' },
-    { id: 'attacks_declared',  group: 'self',   label: 'Atacar X veces',                         usesGoal: true,  defaultGoal: 3,  text: 'Ataco {X} vez/veces' },
-    { id: 'nexus_strikes',     group: 'self',   label: 'Golpear directamente al Nexo rival X veces', usesGoal: true, defaultGoal: 1, text: 'Golpeo al Nexo enemigo {X} vez/veces' },
-    { id: 'direct_kills',      group: 'self',   label: 'Eliminar a X unidades enemigas',         usesGoal: true,  defaultGoal: 2,  text: 'Elimino a {X} enemigo(s)' },
-    { id: 'damage_dealt',      group: 'self',   label: 'Infligir X+ de daño acumulado',          usesGoal: true,  defaultGoal: 10, text: 'Inflijo {X}+ de daño' },
-    { id: 'damage_survived',   group: 'self',   label: 'Sobrevivir a recibir daño X veces',      usesGoal: true,  defaultGoal: 2,  text: 'Sobrevivo a recibir daño {X} vez/veces' },
-    { id: 'reach_atk',         group: 'self',   label: 'Alcanzar X o más de Ataque',             usesGoal: true,  defaultGoal: 6,  text: 'Alcanzo {X}+ de Ataque' },
-    { id: 'reach_hp',          group: 'self',   label: 'Alcanzar X o más de Vida',               usesGoal: true,  defaultGoal: 8,  text: 'Alcanzo {X}+ de Vida' },
-    { id: 'piloted_equipped',  group: 'self',   label: 'Estar Equipado o Pilotando un Mecha',    usesGoal: false, defaultGoal: 1,  text: 'Estoy Equipado con un arma o Pilotando un Mecha' },
-    { id: 'devour_allies',     group: 'self',   label: 'Devorar o sacrificar a X aliados',       usesGoal: true,  defaultGoal: 2,  text: 'Devoro a {X} aliado(s)' },
-
-    // Grupo 2: Estado Instantáneo en Mesa
-    { id: 'board_presence',    group: 'state',  label: 'Controlar X+ aliados en mesa',           usesGoal: true,  defaultGoal: 3,  usesTag: true, text: 'Controlas {X}+ aliados{TAG} en mesa' },
-    { id: 'companion_present', group: 'state',  label: 'Tener un aliado o etiqueta clave en mesa', usesGoal: false, defaultGoal: 1, usesTag: true, reqTag: true, text: 'Controlas en mesa a {TAG_REQ}' },
-    { id: 'terrain_or_flank',  group: 'state',  label: 'Pelear en Aire, Agua o Terreno activo',  usesGoal: false, defaultGoal: 1,  text: 'Combato en Carril Aéreo, Acuático o con Terreno activo' },
-    { id: 'graveyard_count',   group: 'state',  label: 'Tener X+ unidades en tu Cementerio',     usesGoal: true,  defaultGoal: 4,  text: 'Tienes {X}+ unidades en tu Cementerio' },
-    { id: 'nexus_critical',    group: 'state',  label: 'Tu Nexo baja a X o menos de vida',       usesGoal: true,  defaultGoal: 12, text: 'Tu Nexo tiene {X} o menos de vida' },
-    { id: 'empty_hand',        group: 'state',  label: 'Tener la mano vacía (0 cartas)',         usesGoal: false, defaultGoal: 1,  text: 'No tienes cartas en la mano' },
-    { id: 'mana_or_round',     group: 'state',  label: 'Llegar a la Ronda X+',                   usesGoal: true,  defaultGoal: 7,  text: 'Comienza la Ronda {X}+' },
-
-    // Grupo 3: Progreso de tu Estrategia en la Partida
-    { id: 'cards_played',      group: 'match',  label: 'Jugar X Hechizos, Armas o Terrenos',     usesGoal: true,  defaultGoal: 4,  usesTag: true, canReset: true, text: 'Has jugado {X} hechizo(s)/equipo(s){TAG}' },
-    { id: 'units_summoned',    group: 'match',  label: 'Invocar X unidades o Tokens',            usesGoal: true,  defaultGoal: 4,  usesTag: true, canReset: true, text: 'Has invocado {X} unidad(es){TAG}' },
-    { id: 'afflictions_done',  group: 'match',  label: 'Aplicar estados alterados X veces',      usesGoal: true,  defaultGoal: 4,  canReset: true, text: 'Has aplicado Aturdir, Quemadura o Silenciar {X} veces' },
-    { id: 'nexus_threshold',   group: 'match',  label: 'Curar o Drenar X+ puntos de vida',       usesGoal: true,  defaultGoal: 6,  canReset: true, text: 'Has curado o drenado {X}+ de vida' },
-    { id: 'units_died',        group: 'match',  label: 'Han muerto X unidades en la batalla',    usesGoal: true,  defaultGoal: 5,  canReset: true, text: 'Han muerto {X} unidades en la partida' },
-    { id: 'shields_broken',    group: 'match',  label: 'Romper o activar X Escudos de Bloqueo',  usesGoal: true,  defaultGoal: 2,  canReset: true, text: 'Se han activado {X} Escudo(s) de Súper-Bloqueo' },
-
-    // Grupo 4: Despertar Activo Pagando Maná
-    { id: 'awaken_mana',       group: 'active', label: 'Pagar X de Maná en mesa para despertar', usesGoal: true,  defaultGoal: 4,  goalLabel: 'Coste Maná', text: 'Activar en mesa: Paga {X} de Maná para despertar' }
-  ];
-
-  /* ------------------------------------------------------------------------
-   * 6. UTILIDADES DE ENCUADRE MANUAL, NORMALIZACIÓN Y TEXTO EN ESPAÑOL
-   * ------------------------------------------------------------------------ */
-  function byId(list, id) {
-    return list.find(x => x.id === id) || null;
-  }
-
-  function normKey(str) {
-    return String(str ?? '')
-      .trim()
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '');
-  }
-
-  function createImgFrame() {
-    // y: 18 enfoca por defecto rostro/hombros en retratos verticales en vez del torso
-    return { x: 50, y: 18, zoom: 100, fit: 'cover' };
-  }
-
-  function normalizeImgFrame(raw) {
-    if (!raw || typeof raw !== 'object') return createImgFrame();
-    return {
-      x:    Math.max(0, Math.min(100, Number.isFinite(Number(raw.x)) ? Number(raw.x) : 50)),
-      y:    Math.max(0, Math.min(100, Number.isFinite(Number(raw.y)) ? Number(raw.y) : 18)),
-      zoom: Math.max(60, Math.min(280, Number.isFinite(Number(raw.zoom)) ? Number(raw.zoom) : 100)),
-      fit:  raw.fit === 'contain' ? 'contain' : 'cover'
-    };
-  }
-
-  function imgFrameStyle(raw) {
-    const f = normalizeImgFrame(raw);
-    const scale = (f.zoom / 100).toFixed(2);
-    return `object-fit:${f.fit};object-position:${f.x}% ${f.y}%;transform:scale(${scale});transform-origin:${f.x}% ${f.y}%;`;
-  }
-
-  function formatLegoBlockText(block) {
-    if (!block) return '';
-    const trig = byId(LEGO_TRIGGERS, block.trigger) || LEGO_TRIGGERS[0];
-    const cond = byId(LEGO_CONDITIONS, block.condition);
-    const act  = byId(LEGO_ACTIONS, block.action) || LEGO_ACTIONS[0];
-    const tgt  = byId(LEGO_TARGETS, block.target) || LEGO_TARGETS[0];
-
-    let prefix = trig.label;
-    if (trig.usesManaCost && Number(block.manaCost) > 0) prefix += ` (${block.manaCost} Maná)`;
-    if (trig.usesCooldown && Number(block.cooldown) > 1) prefix += ` [CD: ${block.cooldown}R]`;
-
-    const condTxt = (cond && cond.id !== 'none') ? `[${cond.label.split('(')[0].trim()}] ` : '';
-    const amt = Number(block.amount ?? 1);
-    const dur = block.duration === 'round' ? ' esta ronda' : '';
-
-    let effectTxt = act.label;
-    switch (block.action) {
-      case 'deal_damage':     effectTxt = `Inflige ${amt} de daño a ${tgt.label.toLowerCase()}`; break;
-      case 'drain':           effectTxt = `Drena ${amt} de vida de ${tgt.label.toLowerCase()}`; break;
-      case 'burn':            effectTxt = `Aplica Quemadura ${amt} a ${tgt.label.toLowerCase()}`; break;
-      case 'stun':            effectTxt = `Aturde a ${tgt.label.toLowerCase()}`; break;
-      case 'silence':         effectTxt = `Silencia a ${tgt.label.toLowerCase()}${dur}`; break;
-      case 'buff_stats': {
-        const a = Number(block.atkMod ?? 1), h = Number(block.hpMod ?? 1);
-        effectTxt = `Otorga ${a >= 0 ? `+${a}` : a}/${h >= 0 ? `+${h}` : h}${dur} a ${tgt.label.toLowerCase()}`;
-        break;
-      }
-      case 'grant_keyword': {
-        const kw = byId(KEYWORDS, block.keywordId)?.label || 'Ataque Rápido';
-        effectTxt = `Otorga ${kw}${dur} a ${tgt.label.toLowerCase()}`;
-        break;
-      }
-      case 'heal':            effectTxt = `Cura ${amt} a ${tgt.label.toLowerCase()}`; break;
-      case 'draw_cards':      effectTxt = `Roba ${amt} carta(s)`; break;
-      case 'gain_spell_mana': effectTxt = `Recarga ${amt} de Spell Mana`; break;
-      case 'push_lane': {
-        const destMap = { water: 'el Carril Acuático', air: 'el Carril Aéreo', adjacent: 'un carril adyacente' };
-        effectTxt = `Empuja a ${tgt.label.toLowerCase()} hacia ${destMap[block.laneDest] || 'otro carril'}`;
-        break;
-      }
-      case 'hunt_duel':       effectTxt = `Caza y fuerza a pelear a ${tgt.label.toLowerCase()}`; break;
-      case 'devour':          effectTxt = `Devora a ${tgt.label.toLowerCase()} y absorbe sus estadísticas`; break;
-      case 'capture':         effectTxt = `Captura a ${tgt.label.toLowerCase()}`; break;
-      case 'discover':        effectTxt = `Descubre 1 carta (${block.poolFilter || 'cualquiera'})`; break;
-      case 'spawn_clone':     effectTxt = `Invoca ${amt} copia/token en carril libre`; break;
-      case 'revive_grave':    effectTxt = `Revive 1 aliado desde tu Cementerio`; break;
-      case 'reduce_cost':     effectTxt = `Reduce en ${amt} el coste de ${tgt.label.toLowerCase()}`; break;
-      case 'destroy_equip':   effectTxt = `Destruye el Equipamiento o Terreno rival en el objetivo`; break;
-    }
-
-    return `${prefix}: ${condTxt}${effectTxt}.`;
-  }
-
-  function formatLevelUpText(rule) {
-    if (!rule || !rule.templateId) return '';
-    const tpl = byId(LEVEL_UP_TEMPLATES, rule.templateId) || LEVEL_UP_TEMPLATES[0];
-    const goalVal = Number(rule.goal || tpl.defaultGoal || 1);
-    const cleanTag = String(rule.filterTag || '').trim();
-
-    let out = tpl.text.replace('{X}', String(goalVal));
-    if (tpl.reqTag) {
-      out = out.replace('{TAG_REQ}', cleanTag ? `«${cleanTag}»` : 'un aliado clave');
-    } else {
-      out = out.replace('{TAG}', cleanTag ? ` de «${cleanTag}»` : '');
-    }
-    if (tpl.canReset && rule.resetOnDeath) {
-      out += ' (se reinicia si muere)';
-    }
-    return `${out}.`;
-  }
-
-  /* ------------------------------------------------------------------------
-   * 7. CONSTRUCTORES DE OBJETOS LIMPIOS Y VALIDADOR DE MAZOS MULTI-FORMATO
-   * ------------------------------------------------------------------------ */
-  function uid(prefix) {
-    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  }
-
-  function createLegoBlock(defaultTrigger = 'on_play') {
+  function createLegoBlock(trigger = 'on_play') {
     return {
       id: uid('blk'),
-      trigger: defaultTrigger,
+      trigger,
       condition: 'none',
       action: 'deal_damage',
-      target: 'front_enemy',
+      target: trigger === 'cmd_passive' ? 'synergy_allies' : 'chosen_enemy',
       amount: 2,
       atkMod: 1,
       hpMod: 1,
@@ -315,156 +210,443 @@
       laneDest: 'adjacent',
       poolFilter: 'any',
       tokenRef: 'self_copy',
-      manaCost: 0,
-      cooldown: 1
+      manaCost: 1,
+      cooldown: 2
     };
   }
 
-  function createChampLevel(levelNum = 1, baseName = '', baseImg = '') {
+  function createLevelUpRule() {
     return {
-      level: levelNum,
-      name: baseName,
-      subtitle: levelNum === 1 ? 'Nivel 1' : `Nivel ${levelNum}`,
-      image: baseImg,
-      imgFrame: createImgFrame(),
-      atk: levelNum === 1 ? 3 : 5,
-      hp:  levelNum === 1 ? 4 : 6,
-      keywords: [],
-      blocks: [],
-      levelUpRule: levelNum === 1 ? {
-        templateId: 'strikes_dealt',
-        goal: 2,
-        filterTag: '',
-        resetOnDeath: false
-      } : null
+      templateId: 'strikes_dealt',
+      goal: 2,
+      filterTag: '',
+      resetOnDeath: false
     };
   }
 
-  function createBlankCard(cardType = 'unit') {
-    const isChamp = cardType === 'champion';
+  function createBlankLevel(type = 'unit', levelNum = 1, baseName = '') {
+    const defaultTrigger = (type === 'spell' || type === 'emergency') ? 'spell_resolve'
+      : type === 'terrain' ? 'aura_lane' : 'on_play';
+    const labelName = baseName
+      ? (levelNum === 1 ? baseName : `${baseName} (Nv.${levelNum})`)
+      : (levelNum === 1 ? '' : `Nivel ${levelNum}`);
+
     return {
-      id: uid('crd'),
-      type: cardType,
-      name: '',
-      subtitle: '',
-      color: 'red',
-      cost: 3,
-      spellSpeed: 'fast',
+      id: uid('lv'),
+      name: labelName,
       image: '',
-      imgFrame: createImgFrame(),
-      vaultRef: null,
-      franchiseId: '',
-      franchiseName: '',
-      codexTags: [],
-      atk: cardType === 'equipment' ? 2 : 3,
-      hp:  cardType === 'equipment' ? 1 : 3,
-      keywords: [],
-      blocks: cardType === 'spell' || cardType === 'emergency' ? [createLegoBlock('spell_resolve')]
-            : cardType === 'terrain' ? [createLegoBlock('aura_lane')]
-            : [],
+      imgFrame: { x: 50, y: 25, zoom: 1 },
+      atk: type === 'equipment' ? 1 : (type === 'mecha' ? 3 : 2),
+      hp:  type === 'equipment' ? 1 : (type === 'mecha' ? 4 : 3),
       pilotBonusAtk: 2,
       pilotBonusHp: 2,
-      commanderBlocks: isChamp ? [createLegoBlock('cmd_passive')] : [],
-      signatureSpellId: '',
-      levels: isChamp ? [createChampLevel(1), createChampLevel(2)] : [],
-      createdAt: Date.now()
+      spellSpeed: type === 'emergency' ? 'burst' : 'fast',
+      keywords: [],
+      blocks: (type === 'spell' || type === 'emergency' || type === 'terrain') ? [createLegoBlock(defaultTrigger)] : [],
+      levelUpRule: createLevelUpRule()
     };
   }
 
+  /* Toda carta nueva nace en Nivel 1 (sin evoluciones forzadas). Puedes añadir N niveles con addCardLevel */
+  function createBlankCard(type = 'unit') {
+    const lv0 = createBlankLevel(type, 1, '');
+    const card = {
+      id: uid('crd'),
+      type,
+      name: '',
+      color: 'neutral',
+      cost: type === 'emergency' || type === 'token' ? 0 : 2,
+      franchiseName: '',
+      codexTags: [],
+      signatureSpellId: '',
+      commanderBlocks: [],
+      levels: [lv0],
+      updatedAt: Date.now()
+    };
+    syncRootFromLevel0(card);
+    return card;
+  }
+
+  function syncRootFromLevel0(card) {
+    if (!card || !Array.isArray(card.levels) || card.levels.length === 0) return card;
+    const lv0 = card.levels[0];
+    if (lv0.name || !card.name) card.name = lv0.name || card.name || '';
+    else lv0.name = card.name;
+
+    card.image         = lv0.image || '';
+    card.imgFrame      = Object.assign({ x: 50, y: 25, zoom: 1 }, lv0.imgFrame || {});
+    card.atk           = Number(lv0.atk ?? 0);
+    card.hp            = Number(lv0.hp ?? 1);
+    card.pilotBonusAtk = Number(lv0.pilotBonusAtk ?? 2);
+    card.pilotBonusHp  = Number(lv0.pilotBonusHp ?? 2);
+    card.spellSpeed    = lv0.spellSpeed || (card.type === 'emergency' ? 'burst' : 'fast');
+    card.keywords      = Array.isArray(lv0.keywords) ? lv0.keywords : [];
+    card.blocks        = Array.isArray(lv0.blocks) ? lv0.blocks : [];
+    return card;
+  }
+
+  /* Convierte cualquier carta guardada (de 1 cara o múltiples niveles) al formato universal 1..∞ */
+  function normalizeCard(raw) {
+    if (!raw || typeof raw !== 'object') return createBlankCard('unit');
+    const c = JSON.parse(JSON.stringify(raw));
+    if (!byId(CARD_TYPES, c.type)) c.type = 'unit';
+    if (!byId(COLORS, c.color)) c.color = 'neutral';
+    c.cost = c.type === 'emergency' ? 0 : Math.max(0, Number(c.cost ?? 2));
+    c.codexTags = Array.isArray(c.codexTags) ? c.codexTags.filter(Boolean) : [];
+    c.commanderBlocks = Array.isArray(c.commanderBlocks) ? c.commanderBlocks : [];
+
+    if (!Array.isArray(c.levels) || c.levels.length === 0) {
+      c.levels = [{
+        id: uid('lv'),
+        name: c.name || '',
+        image: c.image || '',
+        imgFrame: Object.assign({ x: 50, y: 25, zoom: 1 }, c.imgFrame || {}),
+        atk: Number(c.atk ?? (c.type === 'equipment' ? 1 : 2)),
+        hp:  Number(c.hp ?? (c.type === 'equipment' ? 1 : 3)),
+        pilotBonusAtk: Number(c.pilotBonusAtk ?? 2),
+        pilotBonusHp:  Number(c.pilotBonusHp ?? 2),
+        spellSpeed: c.spellSpeed || (c.type === 'emergency' ? 'burst' : 'fast'),
+        keywords: Array.isArray(c.keywords) ? c.keywords : [],
+        blocks:   Array.isArray(c.blocks) ? c.blocks : [],
+        levelUpRule: createLevelUpRule()
+      }];
+    } else {
+      c.levels = c.levels.map((lv, idx) => ({
+        id: lv.id || uid('lv'),
+        name: lv.name || (idx === 0 ? (c.name || '') : `${c.name || 'Carta'} (Nv.${idx + 1})`),
+        image: lv.image ?? (idx === 0 ? (c.image || '') : ''),
+        imgFrame: Object.assign({ x: 50, y: 25, zoom: 1 }, lv.imgFrame || (idx === 0 ? c.imgFrame : null) || {}),
+        atk: Number(lv.atk ?? c.atk ?? 2),
+        hp:  Number(lv.hp ?? c.hp ?? 3),
+        pilotBonusAtk: Number(lv.pilotBonusAtk ?? c.pilotBonusAtk ?? 2),
+        pilotBonusHp:  Number(lv.pilotBonusHp ?? c.pilotBonusHp ?? 2),
+        spellSpeed: lv.spellSpeed || c.spellSpeed || (c.type === 'emergency' ? 'burst' : 'fast'),
+        keywords: Array.isArray(lv.keywords) ? lv.keywords : [],
+        blocks:   Array.isArray(lv.blocks) ? lv.blocks : [],
+        levelUpRule: Object.assign(createLevelUpRule(), lv.levelUpRule || {})
+      }));
+    }
+
+    syncRootFromLevel0(c);
+    return c;
+  }
+
+  function addCardLevel(card) {
+    if (!Array.isArray(card.levels) || card.levels.length === 0) normalizeCard(card);
+    const prev = card.levels[card.levels.length - 1];
+    const nextNum = card.levels.length + 1;
+    const baseTitle = (card.levels[0]?.name || card.name || 'Carta').replace(/\s*\(Nv\.\d+\)\s*$/i, '');
+    const copy = JSON.parse(JSON.stringify(prev));
+    copy.id = uid('lv');
+    copy.name = `${baseTitle} (Nv.${nextNum})`;
+    if (byId(CARD_TYPES, card.type)?.hasStats) {
+      copy.atk = Number(prev.atk ?? 0) + 1;
+      copy.hp  = Number(prev.hp ?? 1) + 1;
+    }
+    copy.levelUpRule = createLevelUpRule();
+    card.levels.push(copy);
+    return card.levels.length - 1;
+  }
+
+  function removeCardLevel(card, levelIdx) {
+    if (!Array.isArray(card.levels) || card.levels.length <= 1) return 0;
+    const idx = Math.max(0, Math.min(card.levels.length - 1, Number(levelIdx) || 0));
+    card.levels.splice(idx, 1);
+    syncRootFromLevel0(card);
+    return Math.max(0, Math.min(card.levels.length - 1, idx - 1));
+  }
+
+  /* Devuelve la cara efectiva del nivel solicitado (0..N-1) para cualquier clase de carta */
+  function getCardLevelFace(card, levelIdx = 0) {
+    if (!card) return null;
+    const lvArr = Array.isArray(card.levels) && card.levels.length > 0 ? card.levels : null;
+    if (!lvArr) return card;
+    const clamped = Math.max(0, Math.min(lvArr.length - 1, Number(levelIdx) || 0));
+    const lv = lvArr[clamped];
+    return Object.assign({}, card, lv, {
+      id: card.id,
+      type: card.type,
+      color: card.color,
+      cost: card.cost,
+      franchiseName: card.franchiseName,
+      codexTags: card.codexTags,
+      _levelIndex: clamped,
+      _totalLevels: lvArr.length,
+      _hasNextLevel: clamped < lvArr.length - 1
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+   * 4. GENERADORES DE TEXTO LEGIBLE EN ESPAÑOL (BLOQUES LEGO Y LEVEL UP)
+   * ------------------------------------------------------------------------ */
+  function formatLegoBlockText(b) {
+    if (!b || !b.action) return '';
+    const trig = byId(LEGO_TRIGGERS, b.trigger) || byId(CMD_TRIGGERS, b.trigger);
+    const cond = byId(LEGO_CONDITIONS, b.condition);
+    const tgt  = byId(LEGO_TARGETS, b.target)?.label || '';
+    const durTxt = b.duration === 'round' ? ' esta ronda' : '';
+
+    let trigPrefix = '';
+    if (b.trigger === 'activate_tap') trigPrefix = `Activar [${b.manaCost ?? 1}💎]: `;
+    else if (b.trigger === 'cmd_order') trigPrefix = `Orden [${b.manaCost ?? 1}💎 · ${b.cooldown ?? 2}R]: `;
+    else if (trig && trig.short) trigPrefix = `${trig.short}: `;
+
+    const condPrefix = (cond && cond.short) ? `${cond.short} ` : '';
+    let body = '';
+
+    switch (b.action) {
+      case 'deal_damage':     body = `Inflige ${b.amount ?? 1} de daño a ${tgt}`; break;
+      case 'drain':           body = `Drena ${b.amount ?? 1} de vida a ${tgt}`; break;
+      case 'stun':            body = `Aturde a ${tgt}`; break;
+      case 'burn':            body = `Aplica Quemadura ${b.amount ?? 1} a ${tgt}`; break;
+      case 'silence':         body = `Silencia a ${tgt}${durTxt}`; break;
+      case 'push_lane': {
+        const dest = b.laneDest === 'water' ? 'al Agua' : b.laneDest === 'air' ? 'al Aire' : 'a otro carril';
+        body = `Empuja a ${tgt} ${dest}`;
+        break;
+      }
+      case 'hunt_duel':       body = `Caza en duelo 1v1 a ${tgt}`; break;
+      case 'devour':          body = `Devora a ${tgt} y suma sus stats`; break;
+      case 'capture':         body = `Captura a ${tgt}`; break;
+      case 'spawn_clone':     body = `Invoca ${b.amount ?? 1} copia(s)/Token`; break;
+      case 'buff_stats': {
+        const sa = Number(b.atkMod ?? 0) >= 0 ? `+${Number(b.atkMod ?? 0)}` : `${Number(b.atkMod ?? 0)}`;
+        const sh = Number(b.hpMod ?? 0) >= 0 ? `+${Number(b.hpMod ?? 0)}` : `${Number(b.hpMod ?? 0)}`;
+        body = `Otorga ${sa}/${sh} a ${tgt}${durTxt}`;
+        break;
+      }
+      case 'grant_keyword': {
+        const kw = byId(KEYWORDS, b.keywordId)?.label || b.keywordId;
+        body = `Otorga ${kw} a ${tgt}${durTxt}`;
+        break;
+      }
+      case 'heal':            body = `Cura ${b.amount ?? 1} a ${tgt}`; break;
+      case 'draw_cards':      body = `Roba ${b.amount ?? 1} carta(s)`; break;
+      case 'gain_spell_mana': body = `Recarga ${b.amount ?? 1} de Spell Mana`; break;
+      case 'discover':        body = `Descubre 1 carta (${b.poolFilter && b.poolFilter !== 'any' ? b.poolFilter : 'cualquiera'})`; break;
+      case 'revive_grave':    body = `Revive 1 aliado del Cementerio`; break;
+      case 'reduce_cost':     body = `Reduce en ${b.amount ?? 1}💎 el coste en mano`; break;
+      case 'destroy_equip':   body = `Destruye Equipo o Terreno rival`; break;
+      default:                body = b.action;
+    }
+    return `${trigPrefix}${condPrefix}${body}.`;
+  }
+
+  function formatLevelUpRuleText(rule, nextLevelNum = 2) {
+    if (!rule || !rule.templateId) return '';
+    const g = Math.max(1, Number(rule.goal) || 1);
+    const tag = rule.filterTag ? ` (${rule.filterTag})` : '';
+    const seen = rule.resetOnDeath ? ' en mesa' : '';
+    const map = {
+      strikes_dealt:     `Golpea ${g} vez/veces`,
+      attacks_declared:  `Ataca ${g} vez/veces`,
+      nexus_strikes:     `Golpea el Nexo rival ${g} vez/veces`,
+      direct_kills:      `Destruye ${g} enemigo(s)`,
+      damage_dealt:      `Inflige ${g}+ de daño total`,
+      damage_survived:   `Sobrevive a daño ${g} vez/veces`,
+      reach_atk:         `Alcanza ${g}+ de Ataque`,
+      reach_hp:          `Alcanza ${g}+ de Vida`,
+      piloted_equipped:  `Estar Pilotado o Equipado`,
+      devour_allies:     `Devora ${g} aliado(s)`,
+      board_presence:    `Controla ${g}+ aliados${tag}`,
+      companion_present: `Aliado "${rule.filterTag || 'clave'}" en mesa`,
+      terrain_or_flank:  `Estar en Terreno, Aire o Agua`,
+      graveyard_count:   `Ten ${g}+ cartas en tu Cementerio`,
+      nexus_critical:    `Tu Nexo baja a ${g} o menos HP`,
+      empty_hand:        `Mano vacía (0 cartas)`,
+      mana_or_round:     `Llega a la Ronda ${g}+`,
+      cards_played:      `Juega ${g}+ soportes/hechizos${tag}${seen}`,
+      units_summoned:    `Invoca ${g}+ unidades${tag}${seen}`,
+      afflictions_done:  `Aplica ${g}+ aflicciones${seen}`,
+      nexus_threshold:   `Cura o Drena ${g}+ de vida${seen}`,
+      units_died:        `Han muerto ${g}+ unidades${seen}`,
+      shields_broken:    `Se han roto ${g}+ Escudos${seen}`,
+      awaken_mana:       `Despertar: Pagar ${g}💎 en mesa`
+    };
+    return `▲ Nv.${nextLevelNum}: ${map[rule.templateId] || rule.templateId}`;
+  }
+
+  /* ------------------------------------------------------------------------
+   * 5. VALIDADOR DE MAZOS (CLÁSICO 40C & COMMANDER 50-60C)
+   * ------------------------------------------------------------------------ */
   function validateDeck(deck, allCards) {
     const errors = [];
     const cardMap = new Map((allCards || []).map(c => [c.id, c]));
-    const mode = deck.mode || 'classic';
-    const restriction = deck.restriction || 'sandbox';
+    const isCmd = deck?.mode === 'commander';
 
-    const entries = Array.isArray(deck.cards) ? deck.cards : [];
     let totalCards = 0;
     let totalChamps = 0;
-    const usedColors = new Set();
-    const usedFranchisesMap = new Map(); // normKey -> nombre original
+    const colorSet = new Set();
+    const franMap = new Map();
 
-    const trackFranchise = (rawName) => {
-      const k = normKey(rawName);
-      if (k && !usedFranchisesMap.has(k)) usedFranchisesMap.set(k, String(rawName).trim());
+    const registerMeta = (c) => {
+      if (!c) return;
+      if (c.color && c.color !== 'neutral') colorSet.add(c.color);
+      if (c.franchiseName) {
+        const k = normKey(c.franchiseName);
+        if (k && !franMap.has(k)) franMap.set(k, c.franchiseName);
+      }
     };
 
-    const commanderCard = mode === 'commander' && deck.commanderId ? cardMap.get(deck.commanderId) : null;
-    if (mode === 'commander') {
-      if (!commanderCard || commanderCard.type !== 'champion') {
-        errors.push('Falta elegir 1 Campeón como Commander en la Zona de Mando.');
-      } else {
-        if (commanderCard.color && commanderCard.color !== 'neutral') usedColors.add(commanderCard.color);
-        trackFranchise(commanderCard.franchiseName);
-      }
+    if (isCmd) {
+      const cmd = deck.commanderId ? cardMap.get(deck.commanderId) : null;
+      if (!cmd || cmd.type !== 'champion') errors.push('Asigna 1 Campeón en la Zona de Mando (👑).');
+      else registerMeta(cmd);
     }
 
-    entries.forEach(({ cardId, qty }) => {
+    (deck?.cards || []).forEach(({ cardId, qty }) => {
       const c = cardMap.get(cardId);
-      const count = Number(qty) || 0;
-      if (!c || count <= 0) return;
-      totalCards += count;
-      if (count > 3) errors.push(`"${c.name}" supera el máximo de 3 copias.`);
-      if (c.type === 'champion') totalChamps += count;
-      if (mode === 'commander' && deck.commanderId === c.id) {
-        errors.push(`"${c.name}" ya está en la Zona de Mando y no puede repetirse en el mazo.`);
-      }
-      if (c.color && c.color !== 'neutral') usedColors.add(c.color);
-      trackFranchise(c.franchiseName);
+      if (!c) return;
+      const n = Math.max(0, Number(qty) || 0);
+      totalCards += n;
+      if (c.type === 'champion') totalChamps += n;
+      if (n > 3) errors.push(`Máx. 3 copias de "${c.name}".`);
+      if (isCmd && deck.commanderId === cardId) errors.push('El Commander no puede repetirse dentro del mazo.');
+      registerMeta(c);
     });
 
-    if (mode === 'classic') {
-      if (totalCards !== 40) errors.push(`Modo Clásico requiere 40 cartas exactas (llevas ${totalCards}/40).`);
-      if (totalChamps > 6) errors.push(`Modo Clásico permite máximo 6 Campeones (${totalChamps}/6).`);
+    if (isCmd) {
+      if (totalCards < 50 || totalCards > 60) errors.push(`Mazo Commander requiere entre 50 y 60 cartas (${totalCards}).`);
     } else {
-      if (totalCards < 50 || totalCards > 60) {
-        errors.push(`Modo Commander requiere entre 50 y 60 cartas en el mazo (llevas ${totalCards}).`);
-      }
+      if (totalCards !== 40) errors.push(`Mazo Clásico requiere exactamente 40 cartas (${totalCards}/40).`);
+      if (totalChamps > 6) errors.push(`Máx. 6 Campeones en Modo Clásico (${totalChamps}/6).`);
     }
 
-    const emergencyIds = Array.isArray(deck.emergencyTechIds) ? deck.emergencyTechIds.filter(Boolean) : [];
-    if (emergencyIds.length !== 3) {
-      errors.push(`Debes asignar las 3 Técnicas de Emergencia del Súper-Bloqueo (${emergencyIds.length}/3).`);
+    const shields = (deck?.emergencyTechIds || []).filter(id => cardMap.has(id)).length;
+    if (shields < 3) errors.push(`Asigna las 3 Técnicas de Emergencia (${shields}/3).`);
+
+    const usedColors = Array.from(colorSet);
+    const usedFranchises = Array.from(franMap.values());
+
+    if (deck?.restriction === 'color' && usedColors.length > 2) {
+      errors.push(`Modo Color permite máx. 2 colores (${usedColors.length}).`);
+    }
+    if (deck?.restriction === 'franchise' && usedFranchises.length > 2) {
+      errors.push(`Modo Franquicia permite máx. 2 franquicias (${usedFranchises.length}).`);
     }
 
-    if (restriction === 'color' && usedColors.size > 2) {
-      errors.push(`Modo Color permite máximo 2 colores más Incoloro (tienes ${usedColors.size}).`);
-    }
-    if (restriction === 'franchise' && usedFranchisesMap.size > 2) {
-      errors.push(`Modo Franquicia permite máximo 2 franquicias distintas (tienes ${usedFranchisesMap.size}).`);
-    }
+    return { valid: errors.length === 0, errors, totalCards, totalChamps, usedColors, usedFranchises };
+  }
 
-    return {
-      valid: errors.length === 0,
-      totalCards,
-      totalChamps,
-      nexusHp: mode === 'commander' ? 40 : 25,
-      usedColors: Array.from(usedColors),
-      usedFranchises: Array.from(usedFranchisesMap.values()),
-      errors
-    };
+  /* ------------------------------------------------------------------------
+   * 6. RENDERIZADOR VISUAL UNIVERSAL DE CARTAS (SOPORTA 1 A ∞ NIVELES)
+   * ------------------------------------------------------------------------ */
+  function renderCardHTML(rawCard, opts = {}) {
+    if (!rawCard) return '';
+    const norm = normalizeCard(rawCard);
+    const lvIdx = Math.max(0, Math.min(norm.levels.length - 1, Number(opts.levelIndex) || 0));
+    const face = getCardLevelFace(norm, lvIdx);
+    const showCmd = Boolean(opts.showCommander && norm.type === 'champion');
+
+    const clr = byId(COLORS, norm.color) || COLORS[0];
+    const typ = byId(CARD_TYPES, norm.type) || CARD_TYPES[1];
+    const spd = (norm.type === 'spell' || norm.type === 'emergency') ? byId(SPELL_SPEEDS, face.spellSpeed) : null;
+    const hasStats = typ.hasStats;
+    const totalLv = norm.levels.length;
+    const hasNextLv = !showCmd && lvIdx < totalLv - 1;
+
+    const activeBlocks = showCmd ? (norm.commanderBlocks || []) : (face.blocks || []);
+
+    return `
+      <div class="w-[196px] h-[298px] rounded-2xl bg-[#0d131f] border-2 overflow-hidden flex flex-col justify-between shadow-xl select-none text-left"
+           style="border-color:${clr.hex}">
+        <!-- Cabecera: Coste + Nombre + Color -->
+        <div class="px-2 py-1 bg-[#080c14] border-b border-white/10 flex items-center gap-1.5">
+          <span class="w-5 h-5 rounded-full bg-sky-400 text-black font-black text-[10.5px] flex items-center justify-center flex-shrink-0">
+            ${norm.type === 'emergency' ? 0 : norm.cost}
+          </span>
+          <div class="min-w-0 flex-1">
+            <div class="text-[10.5px] font-black text-white truncate">${esc(face.name || 'Sin nombre')}</div>
+          </div>
+          <span class="tcg-mana-pip ${clr.pipClass}" style="width:15px;height:15px;font-size:8px;">${clr.code}</span>
+        </div>
+
+        <!-- Marco de Arte con Encuadre Manual + Insignias Dinámicas -->
+        <div class="h-[112px] bg-[#060910] relative overflow-hidden flex items-center justify-center border-b border-white/10">
+          ${face.image
+            ? `<img src="${face.image}" class="w-full h-full pointer-events-none" style="${imgFrameStyle(face.imgFrame)}" />`
+            : `<i class="fa-solid ${typ.icon} text-3xl opacity-30" style="color:${clr.hex}"></i>`}
+
+          <div class="absolute top-1 left-1 flex flex-wrap gap-1">
+            <span class="px-1.5 py-0.5 rounded bg-black/80 text-[8px] font-black" style="color:${typ.color}">
+              <i class="fa-solid ${typ.icon} mr-0.5"></i>${esc(typ.label.split(' ')[0])}
+            </span>
+            ${spd ? `<span class="px-1.5 py-0.5 rounded bg-black/80 text-[8px] font-black" style="color:${spd.color}">${esc(spd.short)}</span>` : ''}
+          </div>
+
+          ${showCmd ? `
+            <span class="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-amber-400 text-black text-[8px] font-black">👑 TRONO</span>
+          ` : totalLv > 1 ? `
+            <span class="absolute top-1 right-1 px-1.5 py-0.5 rounded bg-amber-400 text-black text-[8px] font-black">Nv.${lvIdx + 1}/${totalLv}</span>
+          ` : ''}
+
+          ${(norm.franchiseName || norm.codexTags.length) ? `
+            <div class="absolute bottom-1 left-1 right-1 flex gap-1 overflow-hidden">
+              ${norm.franchiseName ? `<span class="px-1.5 py-0.2 rounded bg-black/80 text-[7.5px] font-bold text-amber-200 truncate">${esc(norm.franchiseName)}</span>` : ''}
+              ${norm.codexTags.slice(0, 2).map(t => `<span class="px-1 py-0.2 rounded bg-black/75 text-[7.5px] text-slate-300 truncate">${esc(t)}</span>`).join('')}
+            </div>` : ''}
+        </div>
+
+        <!-- Caja de Palabras Clave, Bloques LEGO y Condición de Subida (Solo si existe Nv siguiente) -->
+        <div class="flex-1 p-2 bg-[#0b101b] flex flex-col justify-between overflow-y-auto gap-1">
+          <div class="space-y-1">
+            ${!showCmd && face.keywords?.length ? `
+              <div class="flex flex-wrap gap-1">
+                ${face.keywords.map(k => {
+                  const m = byId(KEYWORDS, k.id);
+                  return m ? `<span class="px-1.5 py-0.2 rounded bg-white/10 text-[8px] font-black" style="color:${m.color}">
+                    <i class="fa-solid ${m.icon} mr-0.5"></i>${esc(m.label)}${m.hasValue ? ` ${k.value || 1}` : ''}
+                  </span>` : '';
+                }).join('')}
+              </div>` : ''}
+
+            ${norm.type === 'mecha' && !showCmd ? `
+              <div class="text-[8.5px] font-bold text-cyan-300">🤖 Cabina Piloto: +${face.pilotBonusAtk ?? 2}⚔ / +${face.pilotBonusHp ?? 2}♥</div>
+            ` : ''}
+
+            <div class="space-y-0.5 text-[9px] leading-tight text-slate-200">
+              ${activeBlocks.length === 0
+                ? `<span class="text-slate-500 italic">${showCmd ? 'Sin habilidad de Trono.' : 'Sin efectos adicionales.'}</span>`
+                : activeBlocks.map(b => `<div>• ${esc(formatLegoBlockText(b))}</div>`).join('')}
+            </div>
+          </div>
+
+          ${hasNextLv ? `
+            <div class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-400/35 text-[8px] font-black text-amber-200 leading-tight">
+              ${esc(formatLevelUpRuleText(face.levelUpRule, lvIdx + 2))}
+            </div>` : ''}
+        </div>
+
+        <!-- Pie de Estadísticas -->
+        <div class="px-2 py-1 bg-[#070a11] border-t border-white/10 flex items-center justify-between text-[10.5px] font-black">
+          ${hasStats ? `
+            <span class="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300">${norm.type === 'equipment' ? `+${face.atk}` : face.atk} ⚔</span>
+            <span class="text-[8px] text-slate-500 uppercase">${esc(norm.type)}</span>
+            <span class="px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300">${norm.type === 'equipment' ? `+${face.hp}` : face.hp} ♥</span>
+          ` : `
+            <span class="text-[8.5px] text-slate-400 uppercase tracking-wide mx-auto">${esc(typ.label)}</span>
+          `}
+        </div>
+      </div>
+    `;
   }
 
   window.TCGSchema = {
-    COLORS,
-    CARD_TYPES,
-    SPELL_SPEEDS,
-    KEYWORDS,
-    LEGO_TRIGGERS,
-    LEGO_CONDITIONS,
-    LEGO_ACTIONS,
-    LEGO_TARGETS,
-    LEVEL_UP_GROUPS,
-    LEVEL_UP_TEMPLATES,
-    byId,
-    normKey,
-    createImgFrame,
-    normalizeImgFrame,
-    imgFrameStyle,
-    formatLegoBlockText,
-    formatLevelUpText,
-    createLegoBlock,
-    createChampLevel,
-    createBlankCard,
+    uid, normKey, byId, imgFrameStyle,
+    COLORS, CARD_TYPES, SPELL_SPEEDS, KEYWORDS,
+    LEGO_TRIGGERS, TRIGGERS: LEGO_TRIGGERS,
+    CMD_TRIGGERS, COMMANDER_TRIGGERS: CMD_TRIGGERS,
+    LEGO_CONDITIONS, CONDITIONS: LEGO_CONDITIONS,
+    LEGO_ACTIONS, ACTIONS: LEGO_ACTIONS,
+    LEGO_TARGETS, TARGETS: LEGO_TARGETS,
+    LEVELUP_TEMPLATES, LEVEL_UP_TEMPLATES: LEVELUP_TEMPLATES,
+    createLegoBlock, createLevelUpRule, createBlankLevel, createBlankCard,
+    syncRootFromLevel0, normalizeCard, addCardLevel, removeCardLevel, getCardLevelFace,
+    formatLegoBlockText, formatLevelUpRuleText, formatLevelUpText: formatLevelUpRuleText,
     validateDeck
+  };
+
+  window.TCGCardView = {
+    render: renderCardHTML
   };
 })();

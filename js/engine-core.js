@@ -1,5 +1,5 @@
 /* ==========================================================================
- * MÓDULO 4A (V2) — NÚCLEO DEL MOTOR CON NIVELES UNIVERSALES (1 A ∞)
+ * MÓDULO 4A (V3) — NÚCLEO DEL MOTOR (NIVELES 1..∞ + 32 PALABRAS CLAVE)
  * Archivo: js/engine-core.js
  * ========================================================================== */
 (function () {
@@ -41,6 +41,7 @@
     if (S.normKey(card.name).includes(f)) return true;
     if (S.normKey(card.franchiseName) === f) return true;
     if (S.normKey(card.color) === f) return true;
+    if (S.normKey(card.type) === f) return true;
     return (card.codexTags || []).some(t => S.normKey(t) === f);
   }
 
@@ -82,7 +83,6 @@
     return window.TCGSchema.getCardLevelFace(card, terrainObj.levelIdx || 0);
   }
 
-  /* Notifica contadores "presenciados en mesa" a unidades, pilotos, equipamientos y terrenos del bando */
   function forEachSideSeenTarget(G, side, cb) {
     G.lanes.forEach(ln => {
       const u = ln.units[side];
@@ -213,7 +213,7 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 2. ROBO, MULLIGAN, MANÁ Y NIVEL DINÁMICO EN MANO (HECHIZOS/EMERGENCIAS)
+   * 2. ROBO, MULLIGAN, MANÁ Y NIVEL DINÁMICO EN MANO
    * ------------------------------------------------------------------------ */
   function drawCards(G, side, count = 1, silent = false) {
     const S = G.sides[side];
@@ -305,8 +305,10 @@
         if (!u) return;
         u.exhausted = false;
         u.stunned = false;
+        u.frozen = false;
         u.tempAtk = 0;
         u.tempHp = 0;
+        u.fixedStatsRound = null;
         u.tempKeywords = [];
         if (u.silencedRound) { u.silenced = false; u.silencedRound = false; }
       });
@@ -320,7 +322,6 @@
     checkAllLevelUps(G);
   }
 
-  /* Calcula el nivel desbloqueado de cartas en mano (Hechizos/Emergencias escalables o Equipos reciclados) */
   function getHandCardUnlockedLevel(G, side, baseCard, startLv = 0) {
     if (!baseCard || !Array.isArray(baseCard.levels) || baseCard.levels.length <= 1) return 0;
     let lv = Math.max(0, Math.min(baseCard.levels.length - 1, Number(startLv) || 0));
@@ -387,7 +388,7 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 3. UNIDADES, EQUIPAMIENTOS Y TERRENOS MULTINIVEL EN CARRILES 1-4-1
+   * 3. UNIDADES, EQUIPAMIENTOS Y CÁLCULO DE LAS 32 PALABRAS CLAVE
    * ------------------------------------------------------------------------ */
   function createUnitInstance(G, side, card, opts = {}) {
     const base = G.cardMap.get(card.id) || card;
@@ -400,20 +401,30 @@
       owner: side,
       isCommander: Boolean(opts.isCommander),
       levelIdx: startLv,
+      enteredRound: G.round || 1,
       permAtk: 0,
       permHp: 0,
       tempAtk: 0,
       tempHp: 0,
+      fixedStatsPerm: null,  // { atk, hp }
+      fixedStatsRound: null, // { atk, maxHp }
       damage: 0,
+      armorBroken: 0,
       permKeywords: [],
       tempKeywords: [],
       barrier: false,
       spellshield: false,
+      reflectShield: false,
+      stealthBroken: false,
+      immortalUsed: false,
+      attuneUsed: false,
       stunned: false,
+      frozen: false,
       silenced: false,
       silencedRound: false,
       exhausted: false,
       burnStacks: 0,
+      returnControlSide: null,
       pilot: null,
       equipment: null,
       capturedUnits: [],
@@ -436,6 +447,15 @@
     const kws = face?.keywords || [];
     if (kws.some(k => k.id === 'barrier')) unit.barrier = true;
     if (kws.some(k => k.id === 'spellshield')) unit.spellshield = true;
+    if (kws.some(k => k.id === 'reflect')) unit.reflectShield = true;
+    if (kws.some(k => k.id === 'attune') && !unit.attuneUsed) {
+      unit.attuneUsed = true;
+      const S = G.sides[unit.owner];
+      if (S) {
+        S.spellMana = Math.min(3, S.spellMana + 1);
+        logEvt(G, `✦ Sintonía de "${face?.name}": +1 Spell Mana.`);
+      }
+    }
   }
 
   function getUnitEffective(G, unit, laneIdx = -1) {
@@ -443,10 +463,13 @@
     const baseCard = G.cardMap.get(unit?.baseCardId);
     if (!face || !baseCard) return { atk: 0, maxHp: 1, hp: 1, keywords: [], kwMap: new Map(), armorVal: 0, blocks: [] };
 
-    let atk = (face.atk ?? 0) + unit.permAtk + unit.tempAtk;
-    let maxHp = Math.max(1, (face.hp ?? 1) + unit.permHp + unit.tempHp);
-    const kwMap = new Map();
+    const baseAtk = unit.fixedStatsPerm ? unit.fixedStatsPerm.atk : (face.atk ?? 0);
+    const baseHp  = unit.fixedStatsPerm ? unit.fixedStatsPerm.hp  : (face.hp ?? 1);
 
+    let atk = unit.fixedStatsRound ? (unit.fixedStatsRound.atk + unit.tempAtk) : (baseAtk + unit.permAtk + unit.tempAtk);
+    let maxHp = unit.fixedStatsRound ? (unit.fixedStatsRound.maxHp + unit.tempHp) : (baseHp + unit.permHp + unit.tempHp);
+
+    const kwMap = new Map();
     const addKw = (k) => {
       if (!k || !k.id) return;
       const prev = kwMap.get(k.id);
@@ -459,23 +482,25 @@
       unit.tempKeywords.forEach(addKw);
     }
 
-    if (baseCard.type === 'mecha' && unit.pilot && !unit.silenced) {
+    if (baseCard.type === 'mecha' && unit.pilot && !unit.silenced && !unit.fixedStatsRound) {
       atk += (face.pilotBonusAtk ?? 2);
       maxHp += (face.pilotBonusHp ?? 2);
     }
 
     const eqFace = unit.equipment ? getEquipmentActiveFace(G, unit.equipment) : null;
     if (eqFace) {
-      atk += (eqFace.atk ?? 0);
-      maxHp += (eqFace.hp ?? 0);
-      (eqFace.keywords || []).forEach(addKw);
+      if (!unit.fixedStatsRound) {
+        atk += (eqFace.atk ?? 0);
+        maxHp += (eqFace.hp ?? 0);
+      }
+      if (!unit.silenced) (eqFace.keywords || []).forEach(addKw);
     }
 
     if (laneIdx >= 0 && G.lanes[laneIdx]?.terrain) {
       const tFace = getTerrainActiveFace(G, G.lanes[laneIdx].terrain);
       (tFace?.blocks || []).filter(b => b.trigger === 'aura_lane').forEach(b => {
-        if (b.action === 'buff_stats') { atk += Number(b.atkMod || 0); maxHp += Number(b.hpMod || 0); }
-        if (b.action === 'grant_keyword') addKw({ id: b.keywordId, value: 1 });
+        if (b.action === 'buff_stats' && !unit.fixedStatsRound) { atk += Number(b.atkMod || 0); maxHp += Number(b.hpMod || 0); }
+        if (b.action === 'grant_keyword' && !unit.silenced) addKw({ id: b.keywordId, value: 1 });
       });
     }
 
@@ -484,24 +509,57 @@
       const cmdCard = G.cardMap.get(cz.cardId);
       (cmdCard?.commanderBlocks || []).filter(b => b.trigger === 'cmd_passive').forEach(b => {
         if (b.target === 'synergy_allies' && !matchesUnitSynergy(cmdCard, baseCard)) return;
-        if (b.action === 'buff_stats') { atk += Number(b.atkMod || 0); maxHp += Number(b.hpMod || 0); }
-        if (b.action === 'grant_keyword') addKw({ id: b.keywordId, value: 1 });
+        if (b.action === 'buff_stats' && !unit.fixedStatsRound) { atk += Number(b.atkMod || 0); maxHp += Number(b.hpMod || 0); }
+        if (b.action === 'grant_keyword' && !unit.silenced) addKw({ id: b.keywordId, value: 1 });
       });
     }
 
+    // Limpieza de estados consumibles de Palabras Clave
+    if (unit.stealthBroken) kwMap.delete('stealth');
+    if (unit.immortalUsed)  kwMap.delete('immortal');
+    if (!unit.reflectShield) kwMap.delete('reflect');
+    else if (!unit.silenced && !kwMap.has('reflect')) addKw({ id: 'reflect', value: 1 });
+
+    // Bonificadores dinámicos (Impulso y Berserker)
+    if (!unit.silenced) {
+      if (kwMap.has('rush') && unit.enteredRound === G.round) {
+        atk += (kwMap.get('rush').value || 1);
+      }
+      if (kwMap.has('berserker') && unit.damage > 0) {
+        atk += (kwMap.get('berserker').value || 1);
+      }
+    }
+
+    if (unit.frozen) atk = 0;
     atk = Math.max(0, atk);
-    maxHp = Math.max(1, maxHp);
+
+    const allowZeroHp = Boolean(unit.fixedStatsPerm?.hp === 0 || unit.fixedStatsRound?.maxHp === 0);
+    maxHp = allowZeroHp ? Math.max(0, maxHp) : Math.max(1, maxHp);
     const hp = Math.max(0, maxHp - unit.damage);
-    const armorVal = kwMap.get('armor')?.value || 0;
+
+    const rawArmor = kwMap.get('armor')?.value || 0;
+    const armorVal = Math.max(0, rawArmor - (unit.armorBroken || 0));
     const blocks = unit.silenced ? [] : [...(face.blocks || []), ...(eqFace?.blocks || [])];
 
     return { face, baseCard, atk, maxHp, hp, keywords: Array.from(kwMap.values()), kwMap, armorVal, blocks };
   }
 
   function unitHasKeyword(G, unit, kwId, laneIdx = -1) {
-    if (kwId === 'barrier' && unit.barrier) return true;
-    if (kwId === 'spellshield' && unit.spellshield) return true;
+    if (!unit || unit.silenced) return false;
+    if (kwId === 'barrier') return Boolean(unit.barrier);
+    if (kwId === 'spellshield') return Boolean(unit.spellshield);
+    if (kwId === 'reflect') return Boolean(unit.reflectShield);
+    if (kwId === 'stealth' && unit.stealthBroken) return false;
+    if (kwId === 'immortal' && unit.immortalUsed) return false;
     return getUnitEffective(G, unit, laneIdx).kwMap.has(kwId);
+  }
+
+  function isUnitImmovable(G, unit, laneIdx = -1, logBlock = false) {
+    const imm = Boolean(unit && unitHasKeyword(G, unit, 'immovable', laneIdx));
+    if (imm && logBlock) {
+      logEvt(G, `⚓ Inamovible: "${getUnitActiveFace(G, unit)?.name}" resistió el efecto.`);
+    }
+    return imm;
   }
 
   function matchesUnitSynergy(srcCard, otherCard) {
@@ -520,8 +578,8 @@
 
     const face = window.TCGSchema.getCardLevelFace(card, card._levelIndex || 0);
     const kws = face?.keywords || card.keywords || [];
-    const hasFly = kws.some(k => k.id === 'flying');
-    const hasAmp = kws.some(k => k.id === 'amphibious');
+    const hasFly = kws.some(k => k.id === 'flying' || k.id === 'all_terrain');
+    const hasAmp = kws.some(k => k.id === 'amphibious' || k.id === 'all_terrain');
 
     if (lane.kind === 'air' && !hasFly) return false;
     if (lane.kind === 'water' && !hasAmp) return false;
@@ -543,54 +601,129 @@
   }
 
   /* ------------------------------------------------------------------------
-   * 4. DAÑO, MUERTE, RECICLAJE DE EQUIPAMIENTO CON NIVEL Y SÚPER-BLOQUEO
+   * 4. DAÑO, MUERTE, PALABRAS CLAVE DE IMPACTO Y SÚPER-BLOQUEO
    * ------------------------------------------------------------------------ */
   function dealDamageToUnit(G, targetUnit, laneIdx, rawAmount, opts = {}) {
     if (!targetUnit || rawAmount <= 0) return { dealt: 0, killed: false };
+    const atkUnit = opts.attackerUnit || null;
+    const atkLane = typeof opts.attackerLaneIdx === 'number' ? opts.attackerLaneIdx : -1;
+
+    // 1. Ejecutor: doble daño a enemigos heridos, Aturdidos o Quemados
+    if (atkUnit && unitHasKeyword(G, atkUnit, 'executioner', atkLane)) {
+      if (targetUnit.damage > 0 || targetUnit.stunned || targetUnit.burnStacks > 0) {
+        rawAmount *= 2;
+      }
+    }
+
     const eff = getUnitEffective(G, targetUnit, laneIdx);
     const piercing = Boolean(opts.piercing);
     const lethal   = Boolean(opts.lethal);
 
+    // 2. Barrera (ignorada por Perforante)
     if (targetUnit.barrier && !piercing) {
       targetUnit.barrier = false;
       logEvt(G, `☀ Barrera de "${eff.face.name}" anuló el golpe.`);
       return { dealt: 0, killed: false };
     }
 
+    // 3. Blindaje X y Corrosivo
     const reduction = piercing ? 0 : eff.armorVal;
     const finalDmg = Math.max(0, rawAmount - reduction);
-    if (finalDmg === 0) return { dealt: 0, killed: false };
 
-    targetUnit.damage += finalDmg;
-    if (opts.attackerUnit) opts.attackerUnit.stats.damageDealt += finalDmg;
+    if ((opts.isCombatStrike || opts.isStrike) && atkUnit && unitHasKeyword(G, atkUnit, 'corrosive', atkLane)) {
+      targetUnit.permAtk -= 1;
+      if ((eff.kwMap.get('armor')?.value || 0) > (targetUnit.armorBroken || 0)) {
+        targetUnit.armorBroken = (targetUnit.armorBroken || 0) + 1;
+      }
+      logEvt(G, `🧪 Corrosivo redujo las defensas/ataque de "${eff.face.name}".`);
+    }
 
-    const remainingHp = eff.maxHp - targetUnit.damage;
-    const isDead = remainingHp <= 0 || (lethal && finalDmg > 0);
+    if (finalDmg > 0) {
+      targetUnit.damage += finalDmg;
+      if (atkUnit) {
+        atkUnit.stats.damageDealt += finalDmg;
+        if (unitHasKeyword(G, atkUnit, 'lifesteal', atkLane)) {
+          healNexus(G, atkUnit.owner, finalDmg);
+        }
+      }
+    }
 
-    if (isDead) {
-      if (opts.attackerUnit) opts.attackerUnit.stats.kills += 1;
-      killUnitInLane(G, targetUnit.owner, laneIdx, { piercingHit: piercing });
+    // 4. Espinas X en golpes de combate
+    if (opts.isCombatStrike && atkUnit && eff.kwMap.has('thorns')) {
+      const thornVal = eff.kwMap.get('thorns').value || 1;
+      const realAtkLn = atkLane >= 0 ? atkLane : G.lanes.findIndex(l => l.units[atkUnit.owner]?.uid === atkUnit.uid);
+      if (realAtkLn >= 0 && G.lanes[realAtkLn]?.units[atkUnit.owner]?.uid === atkUnit.uid) {
+        logEvt(G, `🌵 Espinas de "${eff.face.name}" devolvió ${thornVal} de daño.`);
+        dealDamageToUnit(G, atkUnit, realAtkLn, thornVal, { isCombatStrike: false });
+      }
+    }
+
+    if (G.lanes[laneIdx]?.units[targetUnit.owner]?.uid !== targetUnit.uid) {
       return { dealt: finalDmg, killed: true };
     }
 
-    targetUnit.stats.survivedHits += 1;
-    if (typeof TCGEngine.fireUnitTrigger === 'function') {
-      TCGEngine.fireUnitTrigger(G, targetUnit, laneIdx, 'on_survive');
+    const curEff = getUnitEffective(G, targetUnit, laneIdx);
+    const isDead = (finalDmg > 0 && lethal) || (curEff.maxHp - targetUnit.damage <= 0);
+
+    if (isDead) {
+      // 5. Inmortal: sobrevive con 1 HP la primera vez
+      if (!targetUnit.immortalUsed && unitHasKeyword(G, targetUnit, 'immortal', laneIdx)) {
+        targetUnit.immortalUsed = true;
+        targetUnit.damage = Math.max(0, curEff.maxHp - 1);
+        logEvt(G, `♾ Inmortal: "${curEff.face.name}" resistió la muerte con 1 HP.`);
+        checkAllLevelUps(G);
+        return { dealt: finalDmg, killed: false };
+      }
+
+      if (atkUnit) {
+        atkUnit.stats.kills += 1;
+        // 6. Furia X: gana +X/+X al destruir un enemigo y seguir vivo
+        const realAtkLn = atkLane >= 0 ? atkLane : G.lanes.findIndex(l => l.units[atkUnit.owner]?.uid === atkUnit.uid);
+        if (realAtkLn >= 0 && G.lanes[realAtkLn]?.units[atkUnit.owner]?.uid === atkUnit.uid) {
+          const aEff = getUnitEffective(G, atkUnit, realAtkLn);
+          if (aEff.kwMap.has('fury')) {
+            const fv = aEff.kwMap.get('fury').value || 1;
+            atkUnit.permAtk += fv;
+            atkUnit.permHp  += fv;
+            logEvt(G, `🔥 Furia: "${aEff.face.name}" ganó +${fv}/+${fv}.`);
+          }
+        }
+      }
+
+      killUnitInLane(G, targetUnit.owner, laneIdx, { piercingHit: piercing, bypassImmortal: true });
+      return { dealt: finalDmg, killed: true };
     }
-    checkAllLevelUps(G);
+
+    if (finalDmg > 0) {
+      targetUnit.stats.survivedHits += 1;
+      if (typeof TCGEngine.fireUnitTrigger === 'function') {
+        TCGEngine.fireUnitTrigger(G, targetUnit, laneIdx, 'on_survive');
+      }
+      checkAllLevelUps(G);
+    }
     return { dealt: finalDmg, killed: false };
   }
 
   function killUnitInLane(G, side, laneIdx, opts = {}) {
     const lane = G.lanes[laneIdx];
     const u = lane?.units[side];
-    if (!u) return;
+    if (!u) return false;
+
+    // Protección de Inmortal frente a efectos de ejecución directa (salvo sacrificio/transformación)
+    if (!opts.bypassImmortal && !opts.forceSacrifice && !u.immortalUsed && unitHasKeyword(G, u, 'immortal', laneIdx)) {
+      const curEff = getUnitEffective(G, u, laneIdx);
+      u.immortalUsed = true;
+      u.damage = Math.max(0, curEff.maxHp - 1);
+      logEvt(G, `♾ Inmortal: "${curEff.face.name}" sobrevivió a la aniquilación con 1 HP.`);
+      checkAllLevelUps(G);
+      return false;
+    }
 
     const face = getUnitActiveFace(G, u);
     lane.units[side] = null;
     logEvt(G, `💀 "${face?.name || 'Unidad'}" fue destruida en ${lane.label}.`);
 
-    // 1. Reciclar Equipamiento a la mano CONSERVANDO su nivel evolucionado
+    // 1. Reciclar Equipamiento a la mano del dueño conservando su nivel
     if (u.equipment) {
       const S = G.sides[side];
       if (S.hand.length < 10) {
@@ -606,7 +739,7 @@
     }
 
     // 2. Disparar Último Aliento
-    if (!u.silenced && typeof TCGEngine.fireUnitTrigger === 'function') {
+    if (!u.silenced && !opts.skipLastBreath && typeof TCGEngine.fireUnitTrigger === 'function') {
       TCGEngine.fireUnitTrigger(G, u, laneIdx, 'last_breath');
     }
 
@@ -631,29 +764,55 @@
       }
     }
 
-    // 5. Zona de Mando o Cementerio
-    const S = G.sides[side];
+    // 5. Zona de Mando o Cementerio (si era robado temporalmente, cae al cementerio de su dueño original)
+    const graveOwner = u.returnControlSide || side;
+    const S = G.sides[graveOwner];
     if (u.isCommander && S.commandZone) {
       S.commandZone.inZone = true;
       S.commandZone.savedLevelIdx = u.levelIdx;
       logEvt(G, `👑 "${face?.name}" regresó a la Zona de Mando (conserva Nv.${u.levelIdx + 1}).`);
-    } else {
+    } else if (!opts.skipGraveyard) {
       S.graveyard.unshift({ uid: u.uid, cardId: u.baseCardId, levelIdx: u.levelIdx || 0, name: face?.name || '' });
     }
 
+    // 6. Contadores globales y Carroñero (+1/+0 a unidades con Scavenger)
     G.globalStats.unitsDied += 1;
-    ['player', 'ai'].forEach(sd => forEachSideSeenTarget(G, sd, seen => { seen.unitsDied += 1; }));
+    ['player', 'ai'].forEach(sd => {
+      forEachSideSeenTarget(G, sd, seen => { seen.unitsDied += 1; });
+      G.lanes.forEach(ln => {
+        const au = ln.units[sd];
+        if (au && au.uid !== u.uid && unitHasKeyword(G, au, 'scavenger', ln.index)) {
+          au.permAtk += 1;
+        }
+      });
+    });
 
     if (typeof TCGEngine.fireCommanderAllyDied === 'function') {
       TCGEngine.fireCommanderAllyDied(G, side);
     }
     checkAllLevelUps(G);
+    return true;
   }
 
-  function dealDamageToNexus(G, targetSide, amount, attackerUnit = null) {
+  function dealDamageToNexus(G, targetSide, amount, attackerUnit = null, opts = {}) {
     if (G.winner || amount <= 0) return 0;
+
+    // 1. Vínculo Vital: un aliado con Lifelink intercepta la mitad del daño al Nexo
+    if (!opts.fromLifelink && amount > 0) {
+      const linkLane = G.lanes.find(ln => ln.units[targetSide] && unitHasKeyword(G, ln.units[targetSide], 'lifelink', ln.index));
+      if (linkLane) {
+        const linkUnit = linkLane.units[targetSide];
+        const intercepted = Math.ceil(amount / 2);
+        amount = Math.max(0, amount - intercepted);
+        logEvt(G, `🔗 Vínculo Vital: "${getUnitActiveFace(G, linkUnit)?.name}" interceptó ${intercepted} de daño.`);
+        dealDamageToUnit(G, linkUnit, linkLane.index, intercepted, { isCombatStrike: false });
+        if (amount <= 0 || G.winner) return 0;
+      }
+    }
+
     const S = G.sides[targetSide];
 
+    // 2. Medidor de Súper-Bloqueo de 8 segmentos
     if (S.shieldsLeft > 0) {
       const roll = 1 + Math.floor(Math.random() * 3);
       S.shieldCharge += roll;
@@ -675,7 +834,12 @@
     }
 
     S.hp = Math.max(0, S.hp - amount);
-    if (attackerUnit) attackerUnit.stats.damageDealt += amount;
+    if (attackerUnit) {
+      attackerUnit.stats.damageDealt += amount;
+      if (unitHasKeyword(G, attackerUnit, 'lifesteal')) {
+        healNexus(G, attackerUnit.owner, amount);
+      }
+    }
 
     if (S.hp <= 0) {
       G.winner = opp(targetSide);
@@ -773,6 +937,7 @@
     const eqFace = getEquipmentActiveFace(G, eq);
     if ((eqFace?.keywords || []).some(k => k.id === 'barrier')) unit.barrier = true;
     if ((eqFace?.keywords || []).some(k => k.id === 'spellshield')) unit.spellshield = true;
+    if ((eqFace?.keywords || []).some(k => k.id === 'reflect')) unit.reflectShield = true;
     logEvt(G, `✨ ¡EVOLUCIÓN DE EQUIPO! "${eqFace?.name}" ascendió a Nivel ${eq.levelIdx + 1}.`);
     return true;
   }
@@ -837,7 +1002,7 @@
     createEquipmentInstance, getEquipmentActiveFace, createTerrainInstance, getTerrainActiveFace, forEachSideSeenTarget,
     createMatch, drawCards, toggleMulliganIndex, confirmMulligan, startNewRound,
     getHandCardUnlockedLevel, resolveHandEntryCard, getEffectiveCardCost, getCommanderCost, canAffordCard, spendMana,
-    createUnitInstance, getUnitActiveFace, applyInitialShieldFlags, getUnitEffective, unitHasKeyword,
+    createUnitInstance, getUnitActiveFace, applyInitialShieldFlags, getUnitEffective, unitHasKeyword, isUnitImmovable,
     canCardEnterLane, getSideUnits, dealDamageToUnit, killUnitInLane, dealDamageToNexus, healNexus,
     evaluateLevelRule, evaluateChampionRule: evaluateLevelRule,
     levelUpUnit, levelUpEquipment, levelUpTerrain, checkAllLevelUps
